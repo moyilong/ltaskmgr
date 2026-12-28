@@ -833,6 +833,23 @@ fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
 mod tests {
     use super::*;
     #[test]
+    fn windows_tools_never_poll_or_apply_automatically() {
+        let mut tools = Tools::with_backends(None, None, None, None);
+        tools.page = Some(Kind::Windows);
+        tools.started = Some((Kind::Windows, Instant::now() - Duration::from_secs(60)));
+        tools.poll(true);
+        assert!(tools.job.is_none());
+        tools.input(Key::Char('y'), 20);
+        tools.input(Key::Enter, 20);
+        assert!(tools.job.is_none());
+        assert!(
+            tools
+                .rows(60, 20)
+                .iter()
+                .any(|r| r.text.contains("请先按 r"))
+        );
+    }
+    #[test]
     fn tpm_report_keeps_unknowns_and_does_not_poll_automatically() {
         let mut tools = Tools::with_backends(None, None, None, None);
         tools.page = Some(Kind::Tpm);

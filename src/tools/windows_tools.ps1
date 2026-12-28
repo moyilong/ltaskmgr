@@ -1,6 +1,7 @@
 param([string]$Action = 'query')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Console]::OutputEncoding
 
@@ -20,6 +21,10 @@ function Test-ToolAdministrator {
 function Assert-ToolAdministrator {
     if (!(Test-ToolAdministrator)) { throw '请以管理员身份重新运行 LTaskMgr；不会自动提权。' }
 }
+function Get-ToolIdentityName {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try { return $identity.Name } finally { $identity.Dispose() }
+}
 function Read-ToolValue([scriptblock]$Read) {
     try { & $Read } catch { "未读取：$($_.Exception.Message)" }
 }
@@ -37,7 +42,7 @@ function Read-ToolReport {
         @{ id = $id; state = $state }
     })
     @{
-        user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        user = Get-ToolIdentityName
         admin = Test-ToolAdministrator
         edition = [string]$edition
         wslFeature = [string](Read-ToolValue { (Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux).State.ToString() })

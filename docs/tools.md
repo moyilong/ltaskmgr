@@ -47,6 +47,30 @@ WOL 没有响应确认，“已发送”不表示设备已开机。目标固件/
 
 只使用查询命令，不初始化/清除 TPM、不创建密钥、不修改授权或固件设置，也不读取密钥和证明身份材料。此信息页不会给出系统是否满足 Windows 11、BitLocker 或安全启动要求的推断。
 
+## Windows 系统工具
+
+仅在 Windows 且系统 Windows PowerShell 存在时显示。打开页面后台读取当前用户、管理员权限、Windows 版本、WSL/虚拟机组件、WSL 应用包、远程桌面与可选应用状态；`r` 手动刷新，不自动轮询。权限不足显示实际错误，不把未读取当作未启用。
+
+`↑↓` / `PgUp/PgDn` 选择操作，`Enter` 打开目标和影响预览，只有 `y` 才执行，`Enter` / `n` / `Esc` 取消。`d` 查看完整状态、所选应用包及操作输出，在详情页用方向键和翻页键滚动。切换全局 Tab 会取消待确认的操作。
+
+| 操作 | 行为 |
+| --- | --- |
+| 启用 WSL2 组件 | 启用 Windows Subsystem for Linux、Virtual Machine Platform，禁止自动重启；可能需要手动重启和在固件中开启 CPU 虚拟化。 |
+| 安装 WSL | 调用系统 `wsl --install --no-distribution`，不附带 Linux 发行版。 |
+| 设置默认 WSL2 | 调用 `wsl --set-default-version 2`，不转换已有发行版。 |
+| 安装 Ubuntu | 检查所需组件已启用，设置默认 WSL2，再安装 Ubuntu；不自动启动，首次打开 Ubuntu 时创建 Linux 用户。 |
+| 开启远程桌面 | 检查支持远程桌面主机的 Windows 版本，开启 NLA、TermService 和内置 TCP/UDP 规则；规则限定域/专用网络、本地子网，不开放公用网络。家庭版不绕过系统限制。 |
+| 关闭远程桌面 | 禁止远程桌面连接并关闭对应内置规则；可能断开当前远程会话。 |
+| 卸载可选应用 | 逐项卸载当前用户的 Copilot、微软电脑管家、Clipchamp、资讯、天气、纸牌、Xbox Game Bar、Microsoft 365 / Office Hub Appx 包。 |
+
+WSL 和远程桌面操作要求以管理员身份运行 LTaskMgr，工具不会自动提权。远程登录仍要求用户权限和凭据；域策略或其他自定义防火墙规则可能影响实际可达性。WSL 下载依赖网络与系统版本，旧版系统若不支持相应 `wsl` 参数会保留原始错误，不擅自换用第三方安装来源。
+
+卸载按固定、精确 Appx 名称匹配，并在执行时重新查询当前用户的完整包标识；不使用通配符、不操作其他用户、不删除系统预配包，也不移除 Edge、Microsoft Store 或系统安全组件。电脑管家等 Win32 安装版需通过 Windows「已安装的应用」卸载；Copilot 项不代表关闭 Microsoft 365 内置 Copilot。卸载可能丢失应用数据，可按需从 Microsoft Store 重新安装。
+
+状态查询最多 60 秒；确认后的操作在后台运行，最多等待 30 分钟，输出受大小限制。请等待操作完成再退出：退出页面/程序不是回滚或取消已开始的系统操作，超时或失败也可能已执行部分步骤，应刷新状态后处理。不会自动重启系统。CLI JSONL、快照和 C ABI 均不执行这些操作。
+
+后端脚本嵌入 Rust 程序，不需要在安装目录额外放置 `.ps1` 文件。`scripts/check-windows-tools.ps1` 通过模拟命令验证操作范围、管理员限制、WSL 参数与防火墙配置，不修改测试机系统。
+
 ## ZFS 存储
 
 依赖 `zpool` 和 `zfs`，在 PATH、常见 sbin/bin 目录中检测。Linux/macOS/Windows 构建均可探测命令；实际查询需要对应平台的 OpenZFS 和已导入的池。未安装依赖时不显示入口。

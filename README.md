@@ -137,6 +137,8 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 | NTP | `s`，然后 `y` | 预览目标时间，再确认修改系统时间 |
 | NTP 确认 | `Enter` / `n` / `Esc` | 取消修改 |
 | WOL | `↑↓` / `Enter` / `e` | 选择 / 编辑 MAC、目标 IPv4、端口或本机 IPv4 |
+| Windows 系统工具 | `↑↓` / `Enter` / `y` | 选择操作 / 预览 / 确认执行 WSL2、远程桌面或应用卸载 |
+| Windows 系统工具 | `r` / `d` / `Esc` | 刷新状态 / 完整详情与输出 / 返回；确认页 Enter 取消 |
 | WOL | `s` / `Esc` | 发送一次唤醒包 / 返回工具列表 |
 | TPM | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新 / 滚动 / 翻页 / 返回工具列表 |
 

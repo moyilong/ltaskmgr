@@ -76,6 +76,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/check-install.ps1
+      - name: Check Windows tools backend
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-windows-tools.ps1
       - name: Verify Linux SMART ABI
         if: runner.os == 'Linux'
         run: |

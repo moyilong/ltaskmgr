@@ -218,6 +218,7 @@ pub struct Form {
     report: Option<Report>,
     message: String,
     scroll: usize,
+    details: bool,
 }
 impl Form {
     pub fn new() -> Self {
@@ -227,6 +228,7 @@ impl Form {
             report: None,
             message: String::new(),
             scroll: 0,
+            details: false,
         }
     }
     pub fn finish(&mut self, result: Result<Outcome, String>) {
@@ -242,6 +244,23 @@ impl Form {
         }
     }
     pub fn input(&mut self, key: Key, busy: bool) -> Input {
+        if self.details {
+            match key {
+                Key::Escape | Key::Char('d' | 'D') => {
+                    self.details = false;
+                    self.scroll = 0;
+                }
+                Key::Up => self.scroll = self.scroll.saturating_sub(1),
+                Key::Down => self.scroll = self.scroll.saturating_add(1),
+                Key::PageUp => self.scroll = self.scroll.saturating_sub(8),
+                Key::PageDown => self.scroll = self.scroll.saturating_add(8),
+                Key::Home => self.scroll = 0,
+                Key::End => self.scroll = usize::MAX,
+                Key::Enter | Key::Char('y' | 'Y') => {}
+                _ => return Input::Unhandled,
+            }
+            return Input::Handled;
+        }
         if let Some(action) = self.confirming {
             return match key {
                 Key::Char('y' | 'Y') if !busy => {
@@ -255,6 +274,18 @@ impl Form {
                     self.message = "已取消操作".into();
                     Input::Handled
                 }
+                Key::Up | Key::PageUp => {
+                    self.scroll = self
+                        .scroll
+                        .saturating_sub(if key == Key::Up { 1 } else { 8 });
+                    Input::Handled
+                }
+                Key::Down | Key::PageDown => {
+                    self.scroll = self
+                        .scroll
+                        .saturating_add(if key == Key::Down { 1 } else { 8 });
+                    Input::Handled
+                }
                 // Leaving via a global key invalidates a pending confirmation.
                 Key::Tab | Key::Quit | Key::Char('q' | '1'..='8') => {
                     self.confirming = None;
@@ -264,6 +295,10 @@ impl Form {
             };
         }
         match key {
+            Key::Char('d' | 'D') => {
+                self.details = true;
+                self.scroll = 0;
+            }
             Key::Up => self.selected = self.selected.saturating_sub(1),
             Key::Down => self.selected = (self.selected + 1).min(5 + APPS.len()),
             Key::Home => self.selected = 0,
@@ -286,10 +321,12 @@ impl Form {
         Input::Handled
     }
     pub fn footer(&self) -> &'static str {
-        if self.confirming.is_some() {
-            "y执行 | Enter/n/Esc取消"
+        if self.details {
+            "↑↓/PgUp/PgDn滚动 Home/End首尾 Esc返回操作列表"
+        } else if self.confirming.is_some() {
+            "y执行 | Enter/n/Esc取消 | ↑↓/PgUp/PgDn滚动"
         } else {
-            "↑↓选择 Enter预览 r刷新 PgUp/PgDn翻页 Esc返回 | q退出"
+            "↑↓选择 Enter预览 r刷新 d详情 PgUp/PgDn翻页 Esc返回 | q退出"
         }
     }
     pub fn rows(&mut self, width: usize, height: usize, busy: bool) -> Vec<Line> {
@@ -316,12 +353,39 @@ impl Form {
                 Style::Warning,
                 &mut rows,
             );
-            return rows.into_iter().take(height).collect();
+            self.scroll = self.scroll.min(rows.len().saturating_sub(height));
+            return rows.into_iter().skip(self.scroll).take(height).collect();
         }
         if let Some(report) = &self.report {
             for (label, value) in &report.fields {
                 wrapped_rows(&format!("{label}：{value}"), width, Style::Muted, &mut rows);
             }
+        }
+        if self.details {
+            let action = Action::at(self.selected);
+            wrapped_rows(&action.label(), width, Style::Header, &mut rows);
+            wrapped_rows(&action.details(), width, Style::Normal, &mut rows);
+            if let Action::RemoveApp(index) = action
+                && let Some(report) = &self.report
+            {
+                let state = report
+                    .apps
+                    .iter()
+                    .find(|a| a.0 == APPS[index].1)
+                    .map_or("未读取", |a| a.1.as_str());
+                wrapped_rows(state, width, Style::Accent, &mut rows);
+            }
+            if busy {
+                wrapped_rows(
+                    "正在处理，请等待完成后退出…",
+                    width,
+                    Style::Accent,
+                    &mut rows,
+                );
+            }
+            wrapped_rows(&self.message, width, Style::Warning, &mut rows);
+            self.scroll = self.scroll.min(rows.len().saturating_sub(height));
+            return rows.into_iter().skip(self.scroll).take(height).collect();
         }
         let first_action = rows.len();
         for index in 0..6 + APPS.len() {
@@ -379,6 +443,23 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn native_backend_query_is_read_only_and_returns_a_report() {
+        if !available() {
+            return;
+        }
+        let outcome = run(None, &AtomicBool::new(false))
+            .unwrap_or_else(|e| panic!("Read-only Windows query failed: {e}"));
+        assert!(!outcome.report.fields[0].1.is_empty());
+        assert!(
+            outcome
+                .report
+                .fields
+                .iter()
+                .any(|field| field.0 == "WSL 组件")
+        );
+    }
     fn report() -> Outcome {
         parse(r#"{"ok":true,"message":"","report":{"user":"fixture","admin":false,"apps":[]}}"#)
             .unwrap()
