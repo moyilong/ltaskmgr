@@ -201,7 +201,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-测试覆盖真实系统采集、hwmon 单位换算、磁盘计数器、历史时间窗口、Unicode 终端裁剪、进程身份保护与操作确认、CLI 参数以及非交互快照。`.github/workflows/ci.yml` 配置了 Linux / Windows / macOS 的编译、测试与二进制产物；需要在远端实际运行后才能确认对应平台的结果。
+测试覆盖真实系统采集、hwmon 单位换算、磁盘计数器、历史时间窗口、Unicode 终端裁剪、进程身份保护与操作确认、CLI 参数以及非交互快照。`.github/workflows/ci.yml` 在单个 Ubuntu x86_64 runner 上运行 Linux 构建与测试，并交叉检查 Linux ARM64 和 Windows Rust 代码；macOS 原生桥接、Windows 原生测试及其他架构的实际运行需在相应平台验证。
 
 ## 结构
 

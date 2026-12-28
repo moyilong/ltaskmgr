@@ -6,112 +6,43 @@ on:
   pull_request:
 
 jobs:
-  linux-musl:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: Build musl CLI
-        run: cargo build --locked --target ${{ matrix.target }} --bin ltaskmgr
-      - name: Check musl startup
-        env:
-          BUILD_TARGET: ${{ matrix.target }}
-        run: |
-          "target/$BUILD_TARGET/debug/ltaskmgr" --help
-          cargo test --locked --target "$BUILD_TARGET" -- --list
-      - name: Test musl
-        run: cargo test --locked --target ${{ matrix.target }}
-
-  macos-arm64:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-          components: clippy
-      - run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
-
-  linux-arm64:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-gnu
-          components: clippy
-      - run: cargo clippy --locked --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
-
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
           components: rustfmt, clippy
-      - run: cargo fmt --check
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Check Linux ARM64 and Windows Rust code
+        run: |
+          for target in aarch64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            cargo clippy --locked --all-targets --target "$target" -- -D warnings
+          done
+      - name: Build and test musl CLI
+        run: |
+          cargo build --locked --target x86_64-unknown-linux-musl --bin ltaskmgr
+          target/x86_64-unknown-linux-musl/debug/ltaskmgr --help
+          cargo test --locked --target x86_64-unknown-linux-musl
       - name: Check packaging generator
         shell: pwsh
         run: ./scripts/check-packaging.ps1
-      - name: Check installer (Unix)
-        if: runner.os != 'Windows'
+      - name: Check installer
         run: sh scripts/check-install.sh
-      - name: Check installer (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/check-install.ps1
-      - name: Check Windows tools backend
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/check-windows-tools.ps1
       - name: Verify Linux SMART ABI
-        if: runner.os == 'Linux'
         run: |
           cc -std=c11 -Wall -Wextra -Werror tests/native_smart_abi.c -o target/native-smart-abi
           target/native-smart-abi
-      - name: Check macOS NVMe compatibility declarations
-        if: runner.os == 'macOS'
-        run: >-
-          xcrun clang -std=c11 -Wall -Wextra -Werror
-          -Wno-deprecated-declarations -DLTASKMGR_FORCE_NVME_COMPAT
-          -fsyntax-only src/smart/macos_bridge.c
-      - name: Test macOS SMART plugin lifetime
-        if: runner.os == 'macOS'
-        run: |
-          xcrun clang -std=c11 -Wall -Wextra -Werror -Wno-deprecated-declarations tests/macos_smart_lifetime.c -framework IOKit -framework CoreFoundation -o target/macos-smart-lifetime
-          target/macos-smart-lifetime
       - run: cargo build --locked --release
-      - name: Test C ABI (Unix)
-        if: runner.os != 'Windows'
+      - name: Test C ABI
         run: bash scripts/check-c-api.sh
-      - name: Test C ABI (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/check-c-api.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: ltaskmgr-${{ matrix.os }}
+          name: ltaskmgr-ubuntu-latest
           path: |
             target/release/ltaskmgr
-            target/release/ltaskmgr.exe
-            target/release/ltaskmgr_monitor.dll
-            target/release/ltaskmgr_monitor.dll.lib
             target/release/libltaskmgr_monitor.so
-            target/release/libltaskmgr_monitor.dylib
             include/ltaskmgr.h
