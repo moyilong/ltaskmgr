@@ -3,6 +3,7 @@ mod ntp;
 mod smb;
 mod storage;
 mod tpm;
+mod windows_tools;
 mod wol;
 
 use crate::{
@@ -29,6 +30,7 @@ enum Kind {
     Zfs,
     Btrfs,
     Mdadm,
+    Windows,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -46,6 +48,7 @@ enum ResultData {
     Storage(storage::Report),
     Wol(String),
     Tpm(tpm::Report),
+    Windows(windows_tools::Outcome),
 }
 struct Job {
     kind: Kind,
@@ -91,16 +94,25 @@ pub struct Tools {
     started: Option<(Kind, Instant)>,
     wol: wol::Form,
     tpm: Option<tpm::Report>,
+    windows: windows_tools::Form,
 }
 
 impl Tools {
     pub fn new() -> Self {
-        Self::with_backends(
+        let mut tools = Self::with_backends(
             smb::Backend::detect(),
             storage::Backend::zfs(),
             storage::Backend::btrfs(),
             storage::Backend::mdadm(),
-        )
+        );
+        if windows_tools::available() {
+            tools.entries.push(Entry {
+                kind: Kind::Windows,
+                title: "Windows 系统工具",
+                description: "WSL2、远程桌面与可选应用卸载（逐项确认）",
+            });
+        }
+        tools
     }
 
     fn with_backends(
@@ -175,6 +187,7 @@ impl Tools {
             started: None,
             wol: wol::Form::new(),
             tpm: None,
+            windows: windows_tools::Form::new(),
         }
     }
 
@@ -217,11 +230,31 @@ impl Tools {
                     .map(ResultData::Storage),
                 Kind::Wol => Err("WOL 需要手动发送".into()),
                 Kind::Tpm => tpm::read(&cancelled).map(ResultData::Tpm),
+                Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
             };
             let _ = sender.send(result);
         });
         self.job = Some(Job {
             kind,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
+    fn apply_windows(&mut self, action: windows_tools::Action) {
+        if self.job.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let result = windows_tools::run(Some(action), &cancelled).map(ResultData::Windows);
+            let _ = sender.send(result);
+        });
+        self.job = Some(Job {
+            kind: Kind::Windows,
             receiver,
             stop,
             thread: Some(worker),
@@ -273,6 +306,7 @@ impl Tools {
                     Ok(ResultData::Ntp(sample)) => self.sample = Some(sample),
                     Ok(ResultData::Wol(message)) => self.wol.finish(Ok(message)),
                     Ok(ResultData::Tpm(report)) => self.tpm = Some(report),
+                    Ok(ResultData::Windows(outcome)) => self.windows.finish(Ok(outcome)),
                     Ok(ResultData::Storage(report)) => match kind {
                         Kind::Zfs => self.zfs_report = Some(report),
                         Kind::Btrfs => self.btrfs_report = Some(report),
@@ -280,7 +314,9 @@ impl Tools {
                         _ => {}
                     },
                     Err(error) => {
-                        if kind == Kind::Wol {
+                        if kind == Kind::Windows {
+                            self.windows.finish(Err(error));
+                        } else if kind == Kind::Wol {
                             self.wol.finish(Err(error));
                         } else if self.page == Some(kind) {
                             self.message = error;
@@ -317,6 +353,25 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::Windows) {
+            return match self.windows.input(key, self.job.is_some()) {
+                windows_tools::Input::Handled => true,
+                windows_tools::Input::Unhandled => false,
+                windows_tools::Input::Back => {
+                    self.page = None;
+                    self.scroll = 0;
+                    true
+                }
+                windows_tools::Input::Refresh => {
+                    self.refresh(Kind::Windows);
+                    true
+                }
+                windows_tools::Input::Apply(action) => {
+                    self.apply_windows(action);
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::Wol) {
             match self.wol.input(key, self.job.is_some()) {
                 wol::Input::Handled => return true,
@@ -442,7 +497,7 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind.auto_refresh() || kind == Kind::Tpm {
+                    if kind.auto_refresh() || matches!(kind, Kind::Tpm | Kind::Windows) {
                         self.refresh(kind);
                     }
                 }
@@ -467,10 +522,14 @@ impl Tools {
             Some(Kind::Ntp) => "e编辑服务器 Enter/r查询 s设置时间 Esc返回工具 | q退出",
             Some(Kind::Tpm) => "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
             Some(Kind::Wol) => self.wol.footer(),
+            Some(Kind::Windows) => self.windows.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::Windows) {
+            return self.windows.rows(width, height, self.job.is_some());
+        }
         let mut rows = Vec::new();
         if self.confirming {
             rows.push(line("确认校正系统时间", Style::Warning));
@@ -599,6 +658,7 @@ impl Tools {
                     }
                 }
                 Some(Kind::Wol) => rows.extend(self.wol.rows(width)),
+                Some(Kind::Windows) => unreachable!("Windows rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(

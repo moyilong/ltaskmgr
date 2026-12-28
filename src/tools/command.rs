@@ -48,6 +48,15 @@ pub struct Output {
 }
 
 pub fn command(path: &std::path::Path, args: &[&str], stop: &AtomicBool) -> Result<Output, String> {
+    command_with_timeout(path, args, stop, std::time::Duration::from_secs(5))
+}
+
+pub fn command_with_timeout(
+    path: &std::path::Path,
+    args: &[&str],
+    stop: &AtomicBool,
+    timeout: std::time::Duration,
+) -> Result<Output, String> {
     use std::{
         io::Read,
         process::{Child, Command, Stdio},
@@ -65,8 +74,14 @@ pub fn command(path: &std::path::Path, args: &[&str], stop: &AtomicBool) -> Resu
             let _ = self.0.wait();
         }
     }
+    let mut process = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW; output belongs to the TUI.
+    }
     let mut child = ChildGuard(
-        Command::new(path)
+        process
             .args(args)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
@@ -92,7 +107,7 @@ pub fn command(path: &std::path::Path, args: &[&str], stop: &AtomicBool) -> Resu
     };
     let out = reader(Box::new(stdout), 4 * 1024 * 1024);
     let err = reader(Box::new(stderr), 64 * 1024);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
     let result = loop {
         if stop.load(Ordering::Relaxed) {
             break Err("已取消工具查询".into());
@@ -103,7 +118,7 @@ pub fn command(path: &std::path::Path, args: &[&str], stop: &AtomicBool) -> Resu
             _ => {}
         }
         if Instant::now() >= deadline {
-            break Err("外部工具 查询超过 5 秒".into());
+            break Err(format!("外部工具运行超过 {} 秒", timeout.as_secs()));
         }
         thread::sleep(Duration::from_millis(25));
     };
