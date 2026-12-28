@@ -119,8 +119,8 @@ fn instruction_sets() -> Vec<(String, bool)> {
             )+};
         }
         detect!(
-            "neon", "aes", "pmull", "sha2", "sha3", "sha512", "crc", "atomics", "fp16", "fhm",
-            "dotprod", "rdm", "sve", "sve2", "i8mm", "bf16", "rand", "bti"
+            "neon", "aes", "pmull", "sha2", "sha3", "crc", "lse", "fp16", "fhm", "dotprod", "rdm",
+            "sve", "sve2", "i8mm", "bf16", "rand", "bti"
         );
     }
     #[cfg(all(
