@@ -216,6 +216,7 @@ pub struct App {
     pub sensor_scroll: usize,
     pub network_scroll: usize,
     pub disk_scroll: usize,
+    pub cpu_scroll: usize,
     pub paused: bool,
     pub interval: Duration,
     pub pending: Option<Pending>,
@@ -239,6 +240,7 @@ impl App {
             sensor_scroll: 0,
             network_scroll: 0,
             disk_scroll: 0,
+            cpu_scroll: 0,
             paused: false,
             interval,
             pending: None,
@@ -300,7 +302,8 @@ impl App {
             1 => &mut self.resource_scroll,
             2 => &mut self.sensor_scroll,
             3 => &mut self.network_scroll,
-            _ => &mut self.disk_scroll,
+            4 => &mut self.disk_scroll,
+            _ => &mut self.cpu_scroll,
         }
     }
 
@@ -383,12 +386,13 @@ impl App {
         let page = height.saturating_sub(10).max(1) as isize;
         match key {
             Key::Char('q') => return Effect::Quit,
-            Key::Tab => self.tab = (self.tab + 1) % 5,
+            Key::Tab => self.tab = (self.tab + 1) % 6,
             Key::Char('1') => self.tab = 0,
             Key::Char('2') => self.tab = 1,
             Key::Char('3') => self.tab = 2,
             Key::Char('4') => self.tab = 3,
             Key::Char('5') => self.tab = 4,
+            Key::Char('6') => self.tab = 5,
             Key::Char('?') => self.help = true,
             Key::Char(' ') => {
                 self.paused = !self.paused;
@@ -523,6 +527,21 @@ impl App {
         rows.push(line("", Style::Normal));
         anchors.push(('m', rows.len()));
         sections.push((rows.len(), "内存 · RAM"));
+        for module in &data.memory_modules {
+            rows.push(line(
+                format!(
+                    "{}  {}速度 {}",
+                    module.name,
+                    if module.configured {
+                        "配置"
+                    } else {
+                        "标称"
+                    },
+                    module.speed
+                ),
+                Style::Normal,
+            ));
+        }
         rows.push(line(
             format!("使用率  {mem:.1}%  {}", bar(mem, 24)),
             Style::Purple,
@@ -627,6 +646,38 @@ impl App {
         }
         for network in &data.networks {
             rows.push(line(&network.name, Style::Purple));
+            rows.push(line(
+                format!("MAC {}   厂商（OUI）{}", network.mac, network.vendor),
+                Style::Normal,
+            ));
+            if network.ips.is_empty() {
+                rows.push(line("IP N/A", Style::Muted));
+            } else {
+                for ip in &network.ips {
+                    rows.push(line(format!("IP {ip}"), Style::Normal));
+                }
+            }
+            let link_speed = |value: Option<u64>| {
+                let Some(value) = value else {
+                    return "N/A".into();
+                };
+                let mut value = value as f64;
+                for unit in ["bit/s", "Kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"] {
+                    if value < 1000.0 || unit == "Tbit/s" {
+                        return format!("{value:.1} {unit}");
+                    }
+                    value /= 1000.0;
+                }
+                unreachable!()
+            };
+            rows.push(line(
+                format!(
+                    "连接速率 RX {}   TX {}",
+                    link_speed(network.receive_link),
+                    link_speed(network.transmit_link)
+                ),
+                Style::Normal,
+            ));
             rows.push(line(
                 format!(
                     "RX 接收 ↓ {}   TX 发送 ↑ {}",
@@ -824,6 +875,131 @@ impl App {
         frame_resources(rows, sections, anchors, outer_width)
     }
 
+    pub fn cpu_info(&self, width: usize) -> Vec<Line> {
+        let Some(data) = &self.snapshot else {
+            return vec![line("正在读取 CPU 信息…", Style::Muted)];
+        };
+        let cpu = &data.cpu_info;
+        let mut rows = Vec::new();
+        let mut sections = vec![(0, "CPU · 硬件信息")];
+        rows.push(line(
+            if cpu.brand.is_empty() {
+                "CPU 型号 N/A"
+            } else {
+                &cpu.brand
+            },
+            Style::Header,
+        ));
+        rows.push(line(
+            format!(
+                "架构 {}   厂商 {}",
+                cpu.architecture,
+                if cpu.vendor.is_empty() {
+                    "N/A"
+                } else {
+                    &cpu.vendor
+                }
+            ),
+            Style::Normal,
+        ));
+        rows.push(line(
+            format!(
+                "物理核心 {}   逻辑处理器 {}",
+                cpu.physical_cores
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "N/A".into()),
+                cpu.logical_cores
+            ),
+            Style::Normal,
+        ));
+        if let Some(signature) = &cpu.signature {
+            rows.push(line(signature, Style::Muted));
+        }
+        for (label, mhz) in [
+            ("基准频率", cpu.base_mhz),
+            ("最大标称频率", cpu.maximum_mhz),
+        ] {
+            if let Some(mhz) = mhz {
+                rows.push(line(
+                    format!("{label} {:.3} GHz", mhz as f64 / 1000.0),
+                    Style::Normal,
+                ));
+            }
+        }
+        sections.push((rows.len(), "频率 · 系统报告"));
+        for chunk in cpu
+            .frequencies
+            .chunks((width.saturating_sub(4) / 26).max(1))
+        {
+            rows.push(line(
+                chunk
+                    .iter()
+                    .map(|(name, mhz)| {
+                        fit(
+                            &format!(
+                                "{name}: {}",
+                                if *mhz > 0 {
+                                    format!("{:.3} GHz", *mhz as f64 / 1000.0)
+                                } else {
+                                    "N/A".into()
+                                }
+                            ),
+                            26,
+                        )
+                    })
+                    .collect::<String>(),
+                Style::Accent,
+            ));
+        }
+        if cpu.frequencies.is_empty() {
+            rows.push(line("频率 N/A", Style::Muted));
+        }
+        sections.push((rows.len(), "指令集 · 当前进程可用"));
+        if cpu.features.is_empty() {
+            rows.push(line("指令集 N/A", Style::Muted));
+        } else {
+            let mut text = String::new();
+            for feature in &cpu.features {
+                if !text.is_empty() && text.width() + feature.width() + 2 > width.saturating_sub(4)
+                {
+                    rows.push(line(std::mem::take(&mut text), Style::Normal));
+                }
+                if !text.is_empty() {
+                    text.push_str("  ");
+                }
+                text.push_str(feature);
+            }
+            if !text.is_empty() {
+                rows.push(line(text, Style::Normal));
+            }
+        }
+        sections.push((rows.len(), "漏洞与缓解 · 操作系统报告"));
+        for (name, status) in &cpu.vulnerabilities {
+            rows.push(line(name, Style::Purple));
+            let style = if status.starts_with("Vulnerable")
+                || status.contains("未启用")
+                || status == "未知"
+            {
+                Style::Warning
+            } else {
+                Style::Normal
+            };
+            // Wrap complete kernel status text instead of clipping mitigation details.
+            let mut text = String::new();
+            for word in status.split_whitespace() {
+                if !text.is_empty() && text.width() + word.width() + 1 > width.saturating_sub(4) {
+                    rows.push(line(std::mem::take(&mut text), style));
+                }
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(word);
+            }
+            rows.push(line(text, style));
+        }
+        frame_resources(rows, sections, Vec::new(), width).0
+    }
+
     pub fn sensors(&self, width: usize) -> Vec<Line> {
         let Some(data) = &self.snapshot else {
             return vec![line("正在读取传感器…", Style::Muted)];
@@ -895,18 +1071,22 @@ impl App {
                 Style::Header,
             ),
             line(
-                ["进程管理", "系统资源", "传感器", "网卡", "硬盘"]
-                    .iter()
-                    .enumerate()
-                    .map(|(index, title)| {
-                        if self.tab == index {
-                            format!("[{} {title}]", index + 1)
-                        } else {
-                            format!("{} {title}", index + 1)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("  "),
+                (if width < 80 {
+                    ["进程", "资源", "传感器", "网卡", "硬盘", "CPU"]
+                } else {
+                    ["进程管理", "系统资源", "传感器", "网卡", "硬盘", "CPU 信息"]
+                })
+                .iter()
+                .enumerate()
+                .map(|(index, title)| {
+                    if self.tab == index {
+                        format!("[{} {title}]", index + 1)
+                    } else {
+                        format!("{} {title}", index + 1)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  "),
                 Style::Accent,
             ),
         ];
@@ -915,7 +1095,7 @@ impl App {
             rows.extend([
                 line("快捷键 · 按任意键返回", Style::Header),
                 line(
-                    "Tab / 1–5     切换 Tab       Space 暂停/恢复刷新",
+                    "Tab / 1–6     切换 Tab       Space 暂停/恢复刷新",
                     Style::Normal,
                 ),
                 line(
@@ -938,7 +1118,7 @@ impl App {
                 ),
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
                 line("资源: c CPU / m 内存 / g GPU", Style::Normal),
-                line("3 传感器 / 4 网卡 / 5 硬盘", Style::Normal),
+                line("3 传感器 / 4 网卡 / 5 硬盘 / 6 CPU 信息", Style::Normal),
                 line("硬盘: d 容量与 I/O / h SMART / R 刷新 SMART", Style::Normal),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
@@ -948,7 +1128,8 @@ impl App {
                 1 => self.resources(width).0,
                 2 => self.sensors(width),
                 3 => self.networks(width),
-                _ => self.disks(width).0,
+                4 => self.disks(width).0,
+                _ => self.cpu_info(width),
             };
             let scroll = self.page_scroll();
             *scroll = (*scroll).min(body.len().saturating_sub(body_height));

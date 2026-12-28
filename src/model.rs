@@ -49,9 +49,14 @@ pub struct Sensor {
     pub limit: Option<f64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Network {
     pub name: String,
+    pub mac: String,
+    pub ips: Vec<String>,
+    pub vendor: String,
+    pub receive_link: Option<u64>,
+    pub transmit_link: Option<u64>,
     pub recv: Option<f64>,
     pub sent: Option<f64>,
 }
@@ -61,6 +66,8 @@ pub struct Snapshot {
     pub at: Instant,
     pub cpu: f64,
     pub cores: Vec<f64>,
+    pub cpu_info: crate::hardware_info::CpuInfo,
+    pub memory_modules: Vec<crate::hardware_info::MemoryModule>,
     pub memory_used: u64,
     pub memory_total: u64,
     pub swap_used: u64,
@@ -296,6 +303,8 @@ mod tests {
             at: now,
             cpu: 0.0,
             cores: Vec::new(),
+            cpu_info: crate::hardware_info::CpuInfo::default(),
+            memory_modules: Vec::new(),
             memory_used: 0,
             memory_total: 0,
             swap_used: 0,
@@ -305,11 +314,13 @@ mod tests {
                     name: "eth0".into(),
                     recv: Some(100.0),
                     sent: Some(10.0),
+                    ..Network::default()
                 },
                 Network {
                     name: "wlan0".into(),
                     recv: Some(9000.0),
                     sent: Some(900.0),
+                    ..Network::default()
                 },
             ],
             processes: Vec::new(),
@@ -363,6 +374,8 @@ mod tests {
             at: now - Duration::from_secs(4),
             cpu: 20.0,
             cores: vec![20.0],
+            cpu_info: crate::hardware_info::CpuInfo::default(),
+            memory_modules: Vec::new(),
             memory_used: 1,
             memory_total: 100,
             swap_used: 0,

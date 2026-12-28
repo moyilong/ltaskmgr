@@ -56,6 +56,8 @@ pub struct Collector {
     previous: Instant,
     notes: Vec<String>,
     smart: crate::smart::Monitor,
+    hardware: crate::hardware_info::Probe,
+    oui: crate::oui::Database,
 }
 
 impl Collector {
@@ -81,6 +83,7 @@ impl Collector {
             &mut notes,
         );
         let users = optional(Users::new_with_refreshed_list(), "用户", &mut notes);
+        let hardware = crate::hardware_info::Probe::new(&system);
         Ok(Self {
             system,
             disks,
@@ -91,6 +94,8 @@ impl Collector {
             previous: Instant::now(),
             notes,
             smart: crate::smart::Monitor::new(),
+            hardware,
+            oui: crate::oui::Database::new(),
         })
     }
 
@@ -174,6 +179,19 @@ impl Collector {
                 nets.iter()
                     .map(|(name, network)| Network {
                         name: name.to_string_lossy().into_owned(),
+                        mac: if network.mac_address().0 == [0; 6] {
+                            "N/A".into()
+                        } else {
+                            network.mac_address().to_string()
+                        },
+                        ips: network
+                            .ip_networks()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                        vendor: self.oui.vendor(network.mac_address().0),
+                        receive_link: network.receive_link_speed().filter(|n| *n > 0),
+                        transmit_link: network.transmit_link_speed().filter(|n| *n > 0),
                         recv: Some(rate(network.received(), 0, elapsed)),
                         sent: Some(rate(network.transmitted(), 0, elapsed)),
                     })
@@ -238,6 +256,8 @@ impl Collector {
                 .iter()
                 .map(|c| c.usage() as f64)
                 .collect(),
+            cpu_info: self.hardware.cpu(&self.system),
+            memory_modules: self.hardware.memory.clone(),
             memory_used: self
                 .system
                 .total_memory()
