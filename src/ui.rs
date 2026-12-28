@@ -213,6 +213,7 @@ pub struct App {
     pub selected: Option<Identity>,
     pub process_scroll: usize,
     pub resource_scroll: usize,
+    pub sensor_scroll: usize,
     pub paused: bool,
     pub interval: Duration,
     pub pending: Option<Pending>,
@@ -233,6 +234,7 @@ impl App {
             selected: None,
             process_scroll: 0,
             resource_scroll: 0,
+            sensor_scroll: 0,
             paused: false,
             interval,
             pending: None,
@@ -292,6 +294,10 @@ impl App {
     fn navigate(&mut self, delta: isize) {
         if self.tab == 1 {
             self.resource_scroll = self.resource_scroll.saturating_add_signed(delta);
+            return;
+        }
+        if self.tab == 2 {
+            self.sensor_scroll = self.sensor_scroll.saturating_add_signed(delta);
             return;
         }
         let rows = self.processes();
@@ -367,9 +373,10 @@ impl App {
         let page = height.saturating_sub(10).max(1) as isize;
         match key {
             Key::Char('q') => return Effect::Quit,
-            Key::Tab => self.tab = 1 - self.tab,
+            Key::Tab => self.tab = (self.tab + 1) % 3,
             Key::Char('1') => self.tab = 0,
             Key::Char('2') => self.tab = 1,
+            Key::Char('3') => self.tab = 2,
             Key::Char('?') => self.help = true,
             Key::Char(' ') => {
                 self.paused = !self.paused;
@@ -398,6 +405,8 @@ impl App {
             Key::Home => {
                 if self.tab == 1 {
                     self.resource_scroll = 0;
+                } else if self.tab == 2 {
+                    self.sensor_scroll = 0;
                 } else {
                     self.selected = self.processes().first().map(|p| p.identity.clone());
                 }
@@ -405,6 +414,8 @@ impl App {
             Key::End => {
                 if self.tab == 1 {
                     self.resource_scroll = usize::MAX;
+                } else if self.tab == 2 {
+                    self.sensor_scroll = usize::MAX;
                 } else {
                     self.selected = self.processes().last().map(|p| p.identity.clone());
                 }
@@ -432,7 +443,7 @@ impl App {
                 self.message = "正在刷新 SMART…".into();
                 return Effect::Worker(Command::RefreshSmart);
             }
-            Key::Char(c @ ('c' | 'm' | 'n' | 'g' | 'd' | 's' | 'h')) if self.tab == 1 => {
+            Key::Char(c @ ('c' | 'm' | 'n' | 'g' | 'd' | 'h')) if self.tab == 1 => {
                 let (_, anchors) = self.resources(width);
                 self.resource_scroll = anchors
                     .iter()
@@ -448,7 +459,7 @@ impl App {
     pub fn resources(&self, width: usize) -> (Vec<Line>, Vec<(char, usize)>) {
         let Some(data) = &self.snapshot else {
             return (
-                vec![line("正在读取 CPU、磁盘、GPU 和传感器…", Style::Muted)],
+                vec![line("正在读取 CPU、磁盘和 GPU…", Style::Muted)],
                 Vec::new(),
             );
         };
@@ -739,9 +750,25 @@ impl App {
             }
             rows.push(line("", Style::Normal));
         }
-        rows.push(line("", Style::Normal));
-        anchors.push(('s', rows.len()));
-        sections.push((rows.len(), "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇"));
+        let notes: Vec<_> = data
+            .notes
+            .iter()
+            .filter(|note| !note.starts_with("温度传感器:"))
+            .collect();
+        if !notes.is_empty() {
+            sections.push((rows.len(), "采集状态"));
+            rows.extend(notes.into_iter().map(|note| line(note, Style::Warning)));
+        }
+        frame_resources(rows, sections, anchors, outer_width)
+    }
+
+    pub fn sensors(&self, width: usize) -> Vec<Line> {
+        let Some(data) = &self.snapshot else {
+            return vec![line("正在读取传感器…", Style::Muted)];
+        };
+        let outer_width = width;
+        let width = width.saturating_sub(4);
+        let mut rows = Vec::new();
         if data.sensors.is_empty() {
             rows.push(line("暂无传感器数据", Style::Muted));
         }
@@ -775,10 +802,18 @@ impl App {
                 },
             ));
         }
-        for note in &data.notes {
+        for note in data
+            .notes
+            .iter()
+            .filter(|note| note.starts_with("温度传感器:"))
+        {
             rows.push(line(note, Style::Warning));
         }
-        frame_resources(rows, sections, anchors, outer_width)
+        panel(
+            "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇",
+            &rows,
+            outer_width,
+        )
     }
 
     pub fn render(&mut self, width: usize, height: usize) -> Vec<Line> {
@@ -798,10 +833,10 @@ impl App {
                 Style::Header,
             ),
             line(
-                if self.tab == 0 {
-                    "[1 进程管理]   2 系统资源     Tab 切换"
-                } else {
-                    " 1 进程管理   [2 系统资源]    Tab 切换"
+                match self.tab {
+                    0 => "[1 进程管理]   2 系统资源    3 传感器    Tab 切换",
+                    1 => " 1 进程管理   [2 系统资源]   3 传感器    Tab 切换",
+                    _ => " 1 进程管理    2 系统资源   [3 传感器]   Tab 切换",
                 },
                 Style::Accent,
             ),
@@ -811,7 +846,7 @@ impl App {
             rows.extend([
                 line("快捷键 · 按任意键返回", Style::Header),
                 line(
-                    "Tab / 1 / 2   切换 Tab       Space 暂停/恢复刷新",
+                    "Tab / 1 / 2 / 3   切换 Tab   Space 暂停/恢复刷新",
                     Style::Normal,
                 ),
                 line(
@@ -837,20 +872,23 @@ impl App {
                     "资源: c CPU / m 内存 / n 网络 / g GPU / d 磁盘",
                     Style::Normal,
                 ),
-                line("资源: h SMART / s 传感器 / R 刷新 SMART", Style::Normal),
+                line("资源: h SMART / R 刷新 SMART；3 打开传感器", Style::Normal),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
             ]);
-        } else if self.tab == 1 {
-            let (body, _) = self.resources(width);
-            self.resource_scroll = self
-                .resource_scroll
-                .min(body.len().saturating_sub(body_height));
-            rows.extend(
-                body.into_iter()
-                    .skip(self.resource_scroll)
-                    .take(body_height),
-            );
+        } else if self.tab != 0 {
+            let body = if self.tab == 1 {
+                self.resources(width).0
+            } else {
+                self.sensors(width)
+            };
+            let scroll = if self.tab == 1 {
+                &mut self.resource_scroll
+            } else {
+                &mut self.sensor_scroll
+            };
+            *scroll = (*scroll).min(body.len().saturating_sub(body_height));
+            rows.extend(body.into_iter().skip(*scroll).take(body_height));
         } else {
             rows.push(line(
                 format!(
@@ -966,10 +1004,10 @@ impl App {
             };
             rows.push(line(status, Style::Muted));
             rows.push(line(
-                if self.tab == 0 {
-                    "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出"
-                } else {
-                    "↑↓滚动 c/m/n/g/d/h/s跳转 R刷新SMART | ?帮助 q退出"
+                match self.tab {
+                    0 => "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出",
+                    1 => "↑↓滚动 c/m/n/g/d/h跳转 R刷新SMART | ?帮助 q退出",
+                    _ => "↑↓滚动 PgUp/PgDn翻页 Home/End首尾 | ?帮助 q退出",
                 },
                 Style::Accent,
             ));
