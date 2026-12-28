@@ -13,7 +13,7 @@ Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和
 - **硬盘**：磁盘容量与空闲空间、读写曲线，以及按物理磁盘展示的 SATA SMART 属性表和 NVMe 健康日志，包括温度、通电时间、累计读写量、寿命用量、备用空间、介质错误、错误日志与原始属性。
 - **系统信息**：CPU 型号、厂商、架构、物理/逻辑核心数、系统报告的逐核心频率、内存速率、型号和容量（系统提供时），以及 Spectre / Meltdown 等漏洞的系统缓解状态。每条内存、每个漏洞采用同行显示，较长的缓解状态自动换行。指令集列出当前架构全部已接入的检测项，仅支持的项目显示 ✔，不支持的保留名称，并汇总数量；结果以当前进程可用性为准。
 - **总线**：按系统报告的父子关系绘制设备树，显示名称、型号、硬件 ID、设备地址、驱动和类型。PCIe 设备显示当前协商代际/通道数与最大能力，例如 `PCIe 4.0 ×16`，同时保留 GT/s 原始链路速率。
-- **工具**：内置可选工具入口。首批提供本机 SMB 连接状态与 NTP 时间校对；工具按需打开，缺少外部依赖时自动隐藏对应入口。Windows SMB 使用原生接口；NTP 支持预览偏差并确认设置系统时间。
+- **工具**：内置 SMB、NTP、ZFS、Btrfs 和 MD RAID（mdadm）工具。显示本机连接、存储池/卷/设备关系、RAID 布局和错误状态；工具按需打开，缺少外部依赖时自动隐藏对应入口。Windows SMB 使用原生接口；NTP 支持预览偏差并确认设置系统时间。
 
 采样在后台线程执行；界面可独立响应输入。资源页支持滚动，不限制磁盘、GPU 或传感器数量。无权限或驱动未提供的数据会显示 `N/A` 或说明，不生成模拟读数。
 
@@ -125,6 +125,7 @@ git push origin v0.3.0
 | 总线 | `PgUp` / `PgDn` / `Home` / `End` | 翻页查看详情 / 选择首尾节点 |
 | 工具 | `↑` / `↓` / `Enter` | 选择 / 打开工具 |
 | SMB | `r` / `Esc` | 刷新 / 返回工具列表 |
+| ZFS / Btrfs / MD RAID | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新 / 滚动 / 翻页 / 返回工具列表 |
 | NTP | `e` / `Enter` / `r` | 编辑服务器 / 查询 / 重新查询 |
 | NTP | `s`，然后 `y` | 预览目标时间，再确认修改系统时间 |
 | NTP 确认 | `Enter` / `n` / `Esc` | 取消修改 |
@@ -132,6 +133,8 @@ git push origin v0.3.0
 搜索和确认时，普通字母按当前输入模式处理；`Ctrl+C` 始终退出。进程选择按 PID + 启动时间保持，避免排序刷新时误操作邻近行。
 
 ## 可选工具
+
+ZFS 工具检测 `zpool` 和 `zfs`，显示已导入池的 vdev/RAID/成员树、数据集和卷层级、读写/校验错误及 scrub 状态。Linux Btrfs 工具检测 `btrfs`，按文件系统 UUID 归并设备与挂载点，显示子卷父子关系、Data/Metadata/System 各自的 RAID profile、设备错误计数和 scrub 状态。Linux MD RAID 工具检测 `mdadm`，结合 `/proc/mdstat`、sysfs 和 `mdadm --detail` 展示阵列堆叠、成员槽位、降级/故障和重建/校验进度。三者只读状态，不创建、挂载、导入或修复卷；缺少命令时隐藏入口。进入页面后查询，完成后每 5 秒刷新，离开或暂停时停止自动刷新。
 
 按 `8` 打开工具页。Linux/macOS 检测 PATH 和常见安装路径中的 `smbstatus`，不存在时静默隐藏 SMB 入口；存在时优先解析 JSON，旧版本不支持 JSON 时显示原始表格。Windows 使用本机 NetAPI 读取会话、共享与打开的文件，不需要 Samba。SMB 页每 5 秒刷新，离开该页或暂停采样时停止自动刷新；`r` 可手动读取。权限不足时显示实际错误。
 
@@ -194,7 +197,7 @@ src/json.rs       CLI / C ABI 共用的 JSON schema
 src/ffi.rs        C ABI 句柄、JSON 输出与内存释放
 src/terminal.rs   Windows Console / Unix termios 与终端恢复
 src/ui.rs         八个 Tab、键盘操作、图表和布局
-src/tools/        内部可选工具注册、异步查询、SMB 与 NTP
+src/tools/        内部可选工具注册、异步查询、SMB、NTP、ZFS、Btrfs 与 MD RAID
 src/buses/        原生总线设备树与 PCIe 链路属性
 src/collector.rs  跨平台采集线程与进程操作
 src/hardware.rs   Linux hwmon

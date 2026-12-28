@@ -1,5 +1,7 @@
+mod command;
 mod ntp;
 mod smb;
+mod storage;
 
 use crate::{
     terminal::Key,
@@ -20,6 +22,9 @@ use unicode_width::UnicodeWidthStr;
 enum Kind {
     Smb,
     Ntp,
+    Zfs,
+    Btrfs,
+    Mdadm,
 }
 struct Entry {
     kind: Kind,
@@ -29,6 +34,7 @@ struct Entry {
 enum ResultData {
     Smb(smb::Report),
     Ntp(ntp::Sample),
+    Storage(storage::Report),
 }
 struct Job {
     kind: Kind,
@@ -42,7 +48,10 @@ impl Drop for Job {
         if let Some(worker) = self.thread.take() {
             // Reap a running Samba child before exiting. Native queries/DNS are
             // read-only and may finish independently if the UI is closed.
-            if worker.is_finished() || (cfg!(unix) && self.kind == Kind::Smb) {
+            if worker.is_finished()
+                || (cfg!(unix) && self.kind == Kind::Smb)
+                || matches!(self.kind, Kind::Zfs | Kind::Btrfs | Kind::Mdadm)
+            {
                 let _ = worker.join();
             }
         }
@@ -52,6 +61,12 @@ impl Drop for Job {
 pub struct Tools {
     entries: Vec<Entry>,
     backend: Option<smb::Backend>,
+    zfs: Option<storage::Backend>,
+    btrfs: Option<storage::Backend>,
+    mdadm: Option<storage::Backend>,
+    zfs_report: Option<storage::Report>,
+    btrfs_report: Option<storage::Report>,
+    mdadm_report: Option<storage::Report>,
     selected: usize,
     page: Option<Kind>,
     scroll: usize,
@@ -62,15 +77,25 @@ pub struct Tools {
     confirming: bool,
     message: String,
     job: Option<Job>,
-    smb_started: Option<Instant>,
+    started: Option<(Kind, Instant)>,
 }
 
 impl Tools {
     pub fn new() -> Self {
-        Self::with_backend(smb::Backend::detect())
+        Self::with_backends(
+            smb::Backend::detect(),
+            storage::Backend::zfs(),
+            storage::Backend::btrfs(),
+            storage::Backend::mdadm(),
+        )
     }
 
-    fn with_backend(backend: Option<smb::Backend>) -> Self {
+    fn with_backends(
+        backend: Option<smb::Backend>,
+        zfs: Option<storage::Backend>,
+        btrfs: Option<storage::Backend>,
+        mdadm: Option<storage::Backend>,
+    ) -> Self {
         let mut entries = Vec::new();
         if let Some(backend) = &backend {
             entries.push(Entry {
@@ -84,9 +109,36 @@ impl Tools {
             title: "NTP 校时",
             description: "查询服务器时间、偏差，确认后设置系统时间",
         });
+        if zfs.is_some() {
+            entries.push(Entry {
+                kind: Kind::Zfs,
+                title: "ZFS 存储",
+                description: "池、vdev / RAID、设备、数据集与错误状态",
+            });
+        }
+        if btrfs.is_some() {
+            entries.push(Entry {
+                kind: Kind::Btrfs,
+                title: "Btrfs 存储",
+                description: "文件系统、设备、子卷、RAID profile 与错误状态",
+            });
+        }
+        if mdadm.is_some() {
+            entries.push(Entry {
+                kind: Kind::Mdadm,
+                title: "MD RAID（mdadm）",
+                description: "Linux 软件 RAID、成员关系、故障与同步进度",
+            });
+        }
         Self {
             entries,
             backend,
+            zfs,
+            btrfs,
+            mdadm,
+            zfs_report: None,
+            btrfs_report: None,
+            mdadm_report: None,
             selected: 0,
             page: None,
             scroll: 0,
@@ -97,7 +149,7 @@ impl Tools {
             confirming: false,
             message: String::new(),
             job: None,
-            smb_started: None,
+            started: None,
         }
     }
 
@@ -111,9 +163,15 @@ impl Tools {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&stop);
         let backend = self.backend.clone();
+        let storage_backend = match kind {
+            Kind::Zfs => self.zfs.clone(),
+            Kind::Btrfs => self.btrfs.clone(),
+            Kind::Mdadm => self.mdadm.clone(),
+            _ => None,
+        };
         let server = self.server.clone();
-        if kind == Kind::Smb {
-            self.smb_started = Some(Instant::now());
+        if kind != Kind::Ntp {
+            self.started = Some((kind, Instant::now()));
         } else {
             self.sample = None;
             self.confirming = false;
@@ -125,6 +183,10 @@ impl Tools {
                     .and_then(|backend| backend.read(&cancelled))
                     .map(ResultData::Smb),
                 Kind::Ntp => ntp::query(&server).map(ResultData::Ntp),
+                Kind::Zfs | Kind::Btrfs | Kind::Mdadm => storage_backend
+                    .ok_or_else(|| "存储工具不可用".to_string())
+                    .and_then(|backend| backend.read(&cancelled))
+                    .map(ResultData::Storage),
             };
             let _ = sender.send(result);
         });
@@ -146,26 +208,49 @@ impl Tools {
             if let Some(result) = result {
                 let kind = job.kind;
                 self.job = None;
+                if kind != Kind::Ntp {
+                    self.started = Some((kind, Instant::now()));
+                }
+                if self.page == Some(kind) {
+                    self.message.clear();
+                }
                 match result {
                     Ok(ResultData::Smb(report)) => self.report = Some(report),
                     Ok(ResultData::Ntp(sample)) => self.sample = Some(sample),
+                    Ok(ResultData::Storage(report)) => match kind {
+                        Kind::Zfs => self.zfs_report = Some(report),
+                        Kind::Btrfs => self.btrfs_report = Some(report),
+                        Kind::Mdadm => self.mdadm_report = Some(report),
+                        _ => {}
+                    },
                     Err(error) => {
-                        self.message = error;
+                        if self.page == Some(kind) {
+                            self.message = error;
+                        }
                         if kind == Kind::Smb {
                             self.report = None;
+                        }
+                        if kind == Kind::Zfs {
+                            self.zfs_report = None;
+                        }
+                        if kind == Kind::Btrfs {
+                            self.btrfs_report = None;
+                        }
+                        if kind == Kind::Mdadm {
+                            self.mdadm_report = None;
                         }
                     }
                 }
             }
         }
         if active
-            && self.page == Some(Kind::Smb)
+            && self.page.is_some_and(|kind| kind != Kind::Ntp)
             && self.job.is_none()
-            && self
-                .smb_started
-                .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+            && self.started.is_none_or(|(kind, at)| {
+                self.page != Some(kind) || at.elapsed() >= Duration::from_secs(5)
+            })
         {
-            self.refresh(Kind::Smb);
+            self.refresh(self.page.unwrap());
         }
     }
 
@@ -214,6 +299,9 @@ impl Tools {
         if let Some(page) = self.page {
             match key {
                 Key::Escape => {
+                    if self.job.as_ref().is_some_and(|job| job.kind == page) {
+                        self.job = None;
+                    }
                     self.page = None;
                     self.scroll = 0;
                     self.message.clear();
@@ -259,7 +347,7 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind == Kind::Smb {
+                    if kind != Kind::Ntp {
                         self.refresh(kind);
                     }
                 }
@@ -278,7 +366,9 @@ impl Tools {
         }
         match self.page {
             None => "↑↓选择工具 Enter打开 | Tab切换页面 q退出",
-            Some(Kind::Smb) => "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
+            Some(Kind::Smb | Kind::Zfs | Kind::Btrfs | Kind::Mdadm) => {
+                "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出"
+            }
             Some(Kind::Ntp) => "e编辑服务器 Enter/r查询 s设置时间 Esc返回工具 | q退出",
         }
     }
@@ -342,6 +432,36 @@ impl Tools {
                         rows.extend(report.notes.iter().map(|text| line(text, Style::Warning)));
                     }
                 }
+                Some(Kind::Zfs | Kind::Btrfs | Kind::Mdadm) => {
+                    rows.push(line(
+                        if self.page == Some(Kind::Zfs) {
+                            "ZFS 存储"
+                        } else if self.page == Some(Kind::Btrfs) {
+                            "Btrfs 存储"
+                        } else {
+                            "MD RAID（mdadm）"
+                        },
+                        Style::Header,
+                    ));
+                    let report = if self.page == Some(Kind::Zfs) {
+                        &self.zfs_report
+                    } else if self.page == Some(Kind::Btrfs) {
+                        &self.btrfs_report
+                    } else {
+                        &self.mdadm_report
+                    };
+                    if let Some(report) = report {
+                        for row in &report.rows {
+                            let style = match row.tone {
+                                storage::Tone::Heading => Style::Header,
+                                storage::Tone::Normal => Style::Normal,
+                                storage::Tone::Warning => Style::Warning,
+                            };
+                            // Long paths and diagnostics remain accessible on narrow terminals.
+                            wrapped_rows(&row.text, width, style, &mut rows);
+                        }
+                    }
+                }
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
@@ -395,7 +515,16 @@ impl Tools {
                 rows.push(line("正在查询…", Style::Accent));
             }
             if !self.message.is_empty() {
-                rows.push(line(&self.message, Style::Warning));
+                wrapped_rows(&self.message, width, Style::Warning, &mut rows);
+            }
+        }
+        if self.page.is_none() && height > 0 {
+            let selected_row = 1 + self.selected * 2;
+            if selected_row < self.scroll {
+                self.scroll = selected_row;
+            }
+            if selected_row >= self.scroll.saturating_add(height) {
+                self.scroll = selected_row + 1 - height;
             }
         }
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));
@@ -408,6 +537,32 @@ fn line(text: impl Into<String>, style: Style) -> Line {
         text: text.into(),
         style,
     }
+}
+
+fn wrapped_rows(text: &str, width: usize, style: Style, rows: &mut Vec<Line>) {
+    use unicode_width::UnicodeWidthChar;
+    let width = width.max(1);
+    let mut part = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if c == '\n' {
+            rows.push(line(std::mem::take(&mut part), style));
+            used = 0;
+            continue;
+        }
+        if c.is_control() && c != '\t' {
+            continue;
+        }
+        let c = if c == '\t' { ' ' } else { c };
+        let cells = c.width().unwrap_or(0);
+        if used + cells > width && !part.is_empty() {
+            rows.push(line(std::mem::take(&mut part), style));
+            used = 0;
+        }
+        part.push(c);
+        used += cells;
+    }
+    rows.push(line(part, style));
 }
 
 fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
@@ -474,8 +629,42 @@ fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
 mod tests {
     use super::*;
     #[test]
+    fn storage_tools_are_optional_independent_and_fit_small_terminals() {
+        let fake = || std::path::PathBuf::from("unused-fixture-path");
+        let mut tools = Tools::with_backends(
+            None,
+            Some(storage::Backend::Zfs {
+                zpool: fake(),
+                zfs: fake(),
+            }),
+            Some(storage::Backend::Btrfs(fake())),
+            Some(storage::Backend::Mdadm(fake())),
+        );
+        assert_eq!(tools.entries.len(), 4);
+        tools.input(Key::Down, 8);
+        tools.input(Key::Down, 8);
+        tools.input(Key::Down, 8);
+        let menu = tools.rows(40, 3);
+        assert!(menu.iter().any(|l| l.text.starts_with("› MD RAID")));
+        assert!(tools.job.is_none());
+        tools.page = Some(Kind::Mdadm);
+        tools.mdadm_report = Some(storage::Report {
+            rows: vec![storage::Row {
+                text: "降级成员 /dev/disk/by-id/long-name\n重建 12%".into(),
+                tone: storage::Tone::Warning,
+            }],
+        });
+        let rows = tools.rows(12, 20);
+        assert!(rows.iter().any(|r| r.text.contains("重建 12%")));
+        assert!(rows.iter().skip(1).all(|r| r.text.width() <= 12));
+        tools.page = Some(Kind::Zfs);
+        assert!(!tools.rows(40, 20).iter().any(|r| r.text.contains("降级")));
+        assert!(!tools.input(Key::Char('s'), 20));
+        assert!(!tools.confirming);
+    }
+    #[test]
     fn unavailable_optional_backend_is_not_listed_or_started() {
-        let mut tools = Tools::with_backend(None);
+        let mut tools = Tools::with_backends(None, None, None, None);
         assert_eq!(tools.entries.len(), 1);
         assert!(tools.entries.iter().all(|e| e.kind != Kind::Smb));
         tools.poll(true);

@@ -24,6 +24,32 @@
 
 查询是普通、未认证的 NTP，不提供 NTS；它是手动校对工具，不替代长期运行的系统时间同步服务。使用可信的 NTP 服务器。普通用户通常可查询，设置时间需 root/CAP_SYS_TIME 或 Windows 管理员/校时权限。
 
+## ZFS 存储
+
+依赖 `zpool` 和 `zfs`，在 PATH、常见 sbin/bin 目录中检测。Linux/macOS/Windows 构建均可探测命令；实际查询需要对应平台的 OpenZFS 和已导入的池。未安装依赖时不显示入口。
+
+- `zpool status -P -v`：池 → vdev（mirror、raidz1/2/3、dRAID 等）→ 设备的树形关系；保留 logs、cache、spares、special 等分类。显示各节点状态、READ/WRITE/CKSUM 错误计数、scrub/resilver 进度、诊断建议和永久错误对象。
+- `zfs list -H -p -t filesystem,volume -o name,type,used,avail,refer,mountpoint`：单独显示数据集/卷层级、容量和挂载位置。数据集使用池空间，不伪造数据集与某个 vdev 的固定绑定。
+- 只显示已导入池，不自动执行 import、scrub、clear 或修复。
+
+## Btrfs 存储（Linux）
+
+依赖 `btrfs`（btrfs-progs）。按 `filesystem show --raw` 的 UUID 识别文件系统，展示成员 devid、设备路径、容量、已分配空间和缺盘信息。结合 `/proc/self/mountinfo` 查找可访问的挂载点，以 UUID 合并同一文件系统的多个挂载。
+
+- `filesystem usage`：保留 Data、Metadata、System（以及混合块组）的各自 RAID profile 和设备分配量；不会把整个文件系统强行标成一个 RAID 等级，也不会推断不存在的固定镜像配对。
+- `device stats`：累计读写、flush、校验和 generation 错误计数，非零值突出显示。
+- `scrub status`：读取最近一次 scrub 状态与错误，不启动 scrub 或清零计数。
+- `subvolume list -a -p -u`：按 Parent ID 展示子卷树和 UUID；子卷包含关系不等同于快照来源关系。
+- 未挂载的文件系统仍显示设备关系；依赖挂载点的详情标为未读取。权限错误保留原始诊断，未知状态不会显示为健康。
+
+## MD RAID / mdadm（Linux）
+
+依赖 `mdadm`。读取 `/proc/mdstat` 的阵列、成员角色、在线位图和 recovery/resync/reshape/check 进度；嵌套 MD 阵列展开成树。通过 sysfs 补充 RAID 级别、缺失成员数、元数据格式、同步扇区、校验不一致扇区数，以及成员 state/errors。
+
+对每个阵列调用 `mdadm --detail /dev/md…`，显示 UUID、布局、chunk、成员槽位和错误状态。故障 `(F)`、备用 `(S)` 等角色标记予以保留。降级、故障、移除和非零错误突出显示；未能读取的详情保留错误。不会执行 assemble、create、manage、repair 或任何修改阵列的操作。
+
+三种存储页均支持 `r` 刷新、`↑↓` / `PgUp/PgDn` 滚动、`Esc` 返回；长路径和诊断换行显示。后台单条命令超时 5 秒，标准输出上限 4 MiB、错误输出上限 64 KiB；一轮 30 秒后不再启动新查询。查询完成后等待 5 秒再自动刷新，仅在页面可见且未暂停时执行。大型列表设有展开上限，超限会显示诊断。
+
 ## 扩展内部工具
 
 `src/tools/mod.rs` 保存工具注册信息、可用性探测、独立界面状态和后台任务。新增工具时：
