@@ -3,10 +3,9 @@ use sysinfo::System;
 #[derive(Clone, Debug, Default)]
 pub struct MemoryModule {
     pub name: String,
-    pub manufacturer: Option<String>,
     pub part_number: Option<String>,
     pub speed: String,
-    pub configured: bool,
+    pub capacity: Option<u64>,
 }
 
 fn memory_label(value: &str) -> Option<String> {
@@ -28,6 +27,22 @@ fn memory_label(value: &str) -> Option<String> {
     } else {
         Some(value.into())
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn memory_capacity_label(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let unit_start = value.find(|c: char| !c.is_ascii_digit())?;
+    let amount: u64 = value[..unit_start].parse().ok()?;
+    let scale = match value[unit_start..].trim().to_ascii_uppercase().as_str() {
+        "B" => 1,
+        "KB" | "KIB" => 1024,
+        "MB" | "MIB" => 1024 * 1024,
+        "GB" | "GIB" => 1024 * 1024 * 1024,
+        "TB" | "TIB" => 1024u64.pow(4),
+        _ => return None,
+    };
+    amount.checked_mul(scale).filter(|size| *size > 0)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -229,6 +244,18 @@ fn memory_speed(bytes: &[u8], offset: usize, extended: usize) -> Option<u32> {
     (value != 0 && value != u32::MAX).then_some(value)
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
+fn memory_capacity(bytes: &[u8]) -> Option<u64> {
+    let size = word(bytes, 0x0c)?;
+    let capacity = match size {
+        0 | 0xffff => return None,
+        0x7fff => u64::from(dword(bytes, 0x1c)? & 0x7fff_ffff) * 1024 * 1024,
+        size if size & 0x8000 != 0 => u64::from(size & 0x7fff) * 1024,
+        size => u64::from(size) * 1024 * 1024,
+    };
+    (capacity > 0).then_some(capacity)
+}
+
 // SMBIOS Type 17: speed and configured speed are transfer rates (MT/s).
 #[cfg(any(windows, target_os = "linux", test))]
 fn smbios_memory(table: &[u8]) -> Vec<MemoryModule> {
@@ -258,18 +285,17 @@ fn smbios_memory(table: &[u8]) -> Vec<MemoryModule> {
                     .and_then(|index| strings.get(*index as usize - 1))
                     .and_then(|s| memory_label(&String::from_utf8_lossy(s)))
             };
-            let manufacturer = text(0x17);
             let part_number = text(0x1a);
-            if speed.is_some() || manufacturer.is_some() || part_number.is_some() {
+            let capacity = memory_capacity(body);
+            if speed.is_some() || part_number.is_some() || capacity.is_some() {
                 let name = text(0x10).unwrap_or_else(|| format!("DIMM {}", result.len() + 1));
                 result.push(MemoryModule {
                     name,
-                    manufacturer,
                     part_number,
                     speed: speed
                         .map(|speed| format!("{speed} MT/s"))
                         .unwrap_or_default(),
-                    configured: configured.is_some(),
+                    capacity,
                 });
             }
         }
@@ -461,32 +487,31 @@ mod macos_memory {
                 return Vec::new();
             }
             let speeds = property(entry, c"dimm-speeds");
-            let manufacturers = property(entry, c"dimm-manufacturer");
             let part_numbers = property(entry, c"dimm-part-number");
+            let sizes = property(entry, c"dimm-sizes");
             IOObjectRelease(entry);
-            let count = speeds
-                .len()
-                .max(manufacturers.len())
-                .max(part_numbers.len());
+            let count = speeds.len().max(sizes.len()).max(part_numbers.len());
             (0..count)
                 .filter_map(|index| {
-                    let manufacturer = manufacturers.get(index).cloned().flatten();
                     let part_number = part_numbers.get(index).cloned().flatten();
+                    let capacity = sizes
+                        .get(index)
+                        .and_then(|size| size.as_deref())
+                        .and_then(super::memory_capacity_label);
                     let speed = speeds
                         .get(index)
                         .cloned()
                         .flatten()
                         .filter(|speed| speed.bytes().any(|b| b.is_ascii_digit()))
                         .unwrap_or_default();
-                    if speed.is_empty() && manufacturer.is_none() && part_number.is_none() {
+                    if speed.is_empty() && capacity.is_none() && part_number.is_none() {
                         return None;
                     }
                     Some(MemoryModule {
                         name: format!("DIMM {}", index + 1),
-                        manufacturer,
                         part_number,
                         speed,
-                        configured: true,
+                        capacity,
                     })
                 })
                 .collect()
@@ -515,14 +540,50 @@ mod tests {
         let dimms = smbios_memory(&module(2666, 0));
         assert_eq!(dimms[0].name, "DIMM_A1");
         assert_eq!(dimms[0].speed, "2666 MT/s");
-        assert!(dimms[0].configured);
+        assert_eq!(dimms[0].capacity, Some(8 * 1024 * 1024 * 1024));
         let dimms = smbios_memory(&module(0, 0));
         assert_eq!(dimms[0].speed, "3200 MT/s");
-        assert!(!dimms[0].configured);
         assert_eq!(smbios_memory(&module(0xffff, 70000))[0].speed, "70000 MT/s");
         let mut empty = module(2666, 0);
         empty[0x0c..0x0e].fill(0);
         assert!(smbios_memory(&empty).is_empty());
+    }
+
+    #[test]
+    fn smbios_capacity_handles_units_extended_and_unknown_sizes() {
+        let mut table = module(2666, 0);
+        for (size, extended, expected) in [
+            (8192u16, 0u32, Some(8 * 1024u64.pow(3))),
+            (0x8001, 0, Some(1024)),
+            (0x7fff, 65536, Some(64 * 1024u64.pow(3))),
+            (0x7fff, 0x8001_0000, Some(64 * 1024u64.pow(3))),
+            (0x7fff, 0, None),
+            (0xffff, 0, None),
+            (0, 0, None),
+        ] {
+            table[0x0c..0x0e].copy_from_slice(&size.to_le_bytes());
+            table[0x1c..0x20].copy_from_slice(&extended.to_le_bytes());
+            assert_eq!(memory_capacity(&table), expected);
+        }
+        table[0x0c..0x0e].copy_from_slice(&0x7fffu16.to_le_bytes());
+        assert_eq!(memory_capacity(&table[..0x1f]), None);
+        assert_eq!(memory_capacity(&table[..0x0d]), None);
+    }
+
+    #[test]
+    fn memory_size_labels_require_explicit_units_and_valid_capacity() {
+        assert_eq!(memory_capacity_label("32 GB"), Some(32 * 1024u64.pow(3)));
+        assert_eq!(memory_capacity_label("8192MB"), Some(8 * 1024u64.pow(3)));
+        for value in [
+            "",
+            "Unknown",
+            "32",
+            "0 GB",
+            "32 MHz",
+            "18446744073709551615 TB",
+        ] {
+            assert_eq!(memory_capacity_label(value), None);
+        }
     }
 
     #[test]
@@ -535,12 +596,12 @@ mod tests {
         table.extend_from_slice(b"DIMM_A1\0 Example Vendor \0 MODEL-1234 \0\0");
         let dimms = smbios_memory(&table);
         assert_eq!(dimms.len(), 1);
-        assert_eq!(dimms[0].manufacturer.as_deref(), Some("Example Vendor"));
         assert_eq!(dimms[0].part_number.as_deref(), Some("MODEL-1234"));
         assert!(dimms[0].speed.is_empty());
         table[0x1a] = 250;
         assert_eq!(smbios_memory(&table)[0].part_number, None);
         table[0x17] = 0;
+        table[0x0c..0x0e].copy_from_slice(&0xffffu16.to_le_bytes());
         assert!(smbios_memory(&table).is_empty());
         assert_eq!(memory_label(" To Be Filled By O.E.M. "), None);
         assert_eq!(memory_label("Unknown"), None);
@@ -558,7 +619,7 @@ mod tests {
         short[1] = 0x15;
         short[0x0c] = 1;
         short.extend_from_slice(&[0, 0]);
-        assert!(smbios_memory(&short).is_empty());
+        assert_eq!(smbios_memory(&short)[0].capacity, Some(1024 * 1024));
     }
 
     #[test]

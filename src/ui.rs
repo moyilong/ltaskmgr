@@ -930,31 +930,25 @@ impl App {
             }
         }
         if !data.memory_modules.is_empty() {
-            sections.push((rows.len(), "内存 · 型号与速度"));
+            sections.push((rows.len(), "内存 · 速率、型号与容量"));
             for module in &data.memory_modules {
                 rows.push(line(
-                    if module.speed.is_empty() {
-                        module.name.clone()
-                    } else {
-                        format!(
-                            "{}  {}速度 {}",
-                            module.name,
-                            if module.configured {
-                                "配置"
-                            } else {
-                                "标称"
-                            },
-                            module.speed
-                        )
-                    },
+                    format!(
+                        "{}  速率：{}  型号：{}  容量：{}",
+                        module.name,
+                        if module.speed.is_empty() {
+                            "N/A"
+                        } else {
+                            &module.speed
+                        },
+                        module.part_number.as_deref().unwrap_or("N/A"),
+                        module
+                            .capacity
+                            .map(|size| bytes(size as f64))
+                            .unwrap_or_else(|| "N/A".into()),
+                    ),
                     Style::Normal,
                 ));
-                if let Some(manufacturer) = &module.manufacturer {
-                    rows.push(line(format!("厂商 {manufacturer}"), Style::Normal));
-                }
-                if let Some(part_number) = &module.part_number {
-                    rows.push(line(format!("型号 {part_number}"), Style::Normal));
-                }
             }
         }
         sections.push((rows.len(), "频率 · 系统报告"));
@@ -1023,7 +1017,6 @@ impl App {
         }
         sections.push((rows.len(), "漏洞与缓解 · 操作系统报告"));
         for (name, status) in &cpu.vulnerabilities {
-            rows.push(line(name, Style::Purple));
             let style = if status.starts_with("Vulnerable")
                 || status.contains("未启用")
                 || status == "未知"
@@ -1033,7 +1026,7 @@ impl App {
                 Style::Normal
             };
             // Wrap complete kernel status text instead of clipping mitigation details.
-            let mut text = String::new();
+            let mut text = format!("{name}：");
             for word in status.split_whitespace() {
                 if !text.is_empty() && text.width() + word.width() + 1 > width.saturating_sub(4) {
                     rows.push(line(std::mem::take(&mut text), style));
