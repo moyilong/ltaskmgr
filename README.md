@@ -25,6 +25,8 @@ CPU 信息使用现有系统采集和 Rust 原生指令检测，不增加依赖�
 
 Linux GPU 后台尝试通过系统 D-Bus 查询 switcheroo-control，读取 GPU 列表、默认 GPU 和服务提供的属性，通过 PCI 地址匹配设备。动态使用系统现有的 libsystemd，不需要 D-Bus Rust 包或命令行工具；服务/库缺失时继续使用原有采集。switcheroo-control 通常不提供使用率和温度，这些指标仍从原有系统接口读取。
 
+Linux 还会直接枚举 DRM/sysfs 的 card 和 render 节点，按 PCI 地址合并，补齐 Intel i915/xe 等设备，包含 Arc A770。显卡列表不依赖 Vulkan、D-Bus 或利用率指标可用；温度关联该设备自身的 hwmon 目录，避免混用多张显卡的读数。型号优先使用本地 pci.ids；驱动未导出的使用率或显存显示 N/A，不以零代替。
+
 Linux 磁盘按真实块设备的主、次设备号区分，包含整盘、分区和 device-mapper 设备；同一设备的多个挂载点、bind mount 和设备别名合并展示，I/O 只读取一次。未挂载设备仍显示设备容量与 I/O；文件系统容量和剩余空间单独展示，不把未挂载设备视为全部空闲。挂载点变化不重置设备曲线，设备重新插入或计数器重置时不产生速率尖峰。
 
 ## 构建与启动
@@ -144,6 +146,7 @@ src/oui.rs        离线 OUI 数据库与最长前缀匹配
 src/linux_disks.rs  Linux 块设备、挂载信息和磁盘 I/O
 src/gpu_temperature.rs  Windows GPU 温度
 src/gpu_dbus.rs   Linux D-Bus GPU 属性与后台缓存
+src/gpu_sysfs.rs  Linux DRM GPU 枚举、PCI 去重和设备温度
 src/smart.rs      SATA / NVMe SMART 扫描、解析与后台缓存
 src/model.rs      快照、速率与 60 秒历史
 tests/cli.rs      可执行程序冒烟测试

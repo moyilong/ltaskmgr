@@ -60,6 +60,8 @@ pub struct Collector {
     oui: crate::oui::Database,
     #[cfg(target_os = "linux")]
     gpu_bus: crate::gpu_dbus::Monitor,
+    #[cfg(target_os = "linux")]
+    gpu_sysfs: crate::gpu_sysfs::Probe,
 }
 
 impl Collector {
@@ -100,6 +102,8 @@ impl Collector {
             oui: crate::oui::Database::new(),
             #[cfg(target_os = "linux")]
             gpu_bus: crate::gpu_dbus::Monitor::new(),
+            #[cfg(target_os = "linux")]
+            gpu_sysfs: crate::gpu_sysfs::Probe::new(),
         })
     }
 
@@ -225,6 +229,11 @@ impl Collector {
                     .collect()
             })
             .unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        crate::gpu_sysfs::merge(
+            &mut gpus,
+            self.gpu_sysfs.read(std::path::Path::new("/sys/class/drm")),
+        );
         self.merge_bus_gpus(&mut gpus);
         let mut sensors = if cfg!(target_os = "linux") {
             hardware::hwmon(std::path::Path::new("/sys/class/hwmon"))
@@ -244,6 +253,8 @@ impl Collector {
                 })
             }));
         }
+        // Linux GPU temperatures are already present in the hwmon sensor list.
+        #[cfg(not(target_os = "linux"))]
         sensors.extend(gpus.iter().filter_map(|gpu| {
             Some(Sensor {
                 name: gpu.name.clone(),

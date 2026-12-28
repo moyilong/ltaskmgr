@@ -1,6 +1,8 @@
 mod collector;
 #[cfg(any(target_os = "linux", test))]
 mod gpu_dbus;
+#[cfg(any(target_os = "linux", test))]
+mod gpu_sysfs;
 mod gpu_temperature;
 mod hardware;
 mod hardware_info;
