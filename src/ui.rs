@@ -383,7 +383,9 @@ impl App {
             self.reconcile_selection();
             return Effect::None;
         }
-        let page = height.saturating_sub(10).max(1) as isize;
+        let page = height
+            .saturating_sub(if self.tab == 0 { 10 } else { 6 })
+            .max(1) as isize;
         match key {
             Key::Char('q') => return Effect::Quit,
             Key::Tab => self.tab = (self.tab + 1) % 6,
@@ -1122,8 +1124,9 @@ impl App {
                 .join("  "),
                 Style::Accent,
             ),
+            line("", Style::Normal),
         ];
-        let body_height = height - 4;
+        let body_height = height - 6;
         if self.help {
             rows.extend([
                 line("快捷键 · 按任意键返回", Style::Header),
@@ -1239,7 +1242,7 @@ impl App {
                 .unwrap_or_default();
             let count = processes.len();
             self.process_scroll = offset;
-            while rows.len() < height - 4 {
+            while rows.len() < height - 5 {
                 rows.push(line("", Style::Normal));
             }
             rows.push(line(
@@ -1248,8 +1251,8 @@ impl App {
             ));
             rows.push(line(format!("命令: {selected_command}"), Style::Muted));
         }
-        rows.truncate(height - 2);
-        while rows.len() < height - 2 {
+        rows.truncate(height - 3);
+        while rows.len() < height - 3 {
             rows.push(line("", Style::Normal));
         }
         if let Some(pending) = &self.pending {
@@ -1262,6 +1265,7 @@ impl App {
                 ),
                 Style::Warning,
             ));
+            rows.push(line("", Style::Normal));
             rows.push(line("[y 确认] [n / Esc / Enter 取消]", Style::Warning));
         } else {
             let status = if self.paused {
@@ -1281,6 +1285,7 @@ impl App {
                 self.message.clone()
             };
             rows.push(line(status, Style::Muted));
+            rows.push(line("", Style::Normal));
             rows.push(line(
                 match self.tab {
                     0 => "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出",
