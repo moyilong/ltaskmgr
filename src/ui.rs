@@ -216,7 +216,7 @@ pub struct App {
     pub sensor_scroll: usize,
     pub network_scroll: usize,
     pub disk_scroll: usize,
-    pub cpu_scroll: usize,
+    pub system_scroll: usize,
     pub paused: bool,
     pub interval: Duration,
     pub pending: Option<Pending>,
@@ -240,7 +240,7 @@ impl App {
             sensor_scroll: 0,
             network_scroll: 0,
             disk_scroll: 0,
-            cpu_scroll: 0,
+            system_scroll: 0,
             paused: false,
             interval,
             pending: None,
@@ -303,7 +303,7 @@ impl App {
             2 => &mut self.sensor_scroll,
             3 => &mut self.network_scroll,
             4 => &mut self.disk_scroll,
-            _ => &mut self.cpu_scroll,
+            _ => &mut self.system_scroll,
         }
     }
 
@@ -529,21 +529,6 @@ impl App {
         rows.push(line("", Style::Normal));
         anchors.push(('m', rows.len()));
         sections.push((rows.len(), "内存 · RAM"));
-        for module in &data.memory_modules {
-            rows.push(line(
-                format!(
-                    "{}  {}速度 {}",
-                    module.name,
-                    if module.configured {
-                        "配置"
-                    } else {
-                        "标称"
-                    },
-                    module.speed
-                ),
-                Style::Normal,
-            ));
-        }
         rows.push(line(
             format!("使用率  {mem:.1}%  {}", bar(mem, 24)),
             Style::Purple,
@@ -893,9 +878,9 @@ impl App {
         frame_resources(rows, sections, anchors, outer_width)
     }
 
-    pub fn cpu_info(&self, width: usize) -> Vec<Line> {
+    pub fn system_info(&self, width: usize) -> Vec<Line> {
         let Some(data) = &self.snapshot else {
-            return vec![line("正在读取 CPU 信息…", Style::Muted)];
+            return vec![line("正在读取系统信息…", Style::Muted)];
         };
         let cpu = &data.cpu_info;
         let mut rows = Vec::new();
@@ -940,6 +925,24 @@ impl App {
             if let Some(mhz) = mhz {
                 rows.push(line(
                     format!("{label} {:.3} GHz", mhz as f64 / 1000.0),
+                    Style::Normal,
+                ));
+            }
+        }
+        if !data.memory_modules.is_empty() {
+            sections.push((rows.len(), "内存 · 速度"));
+            for module in &data.memory_modules {
+                rows.push(line(
+                    format!(
+                        "{}  {}速度 {}",
+                        module.name,
+                        if module.configured {
+                            "配置"
+                        } else {
+                            "标称"
+                        },
+                        module.speed
+                    ),
                     Style::Normal,
                 ));
             }
@@ -1107,9 +1110,9 @@ impl App {
             ),
             line(
                 (if width < 80 {
-                    ["进程", "资源", "传感器", "网卡", "硬盘", "CPU"]
+                    ["进程", "资源", "传感器", "网卡", "硬盘", "系统信息"]
                 } else {
-                    ["进程管理", "系统资源", "传感器", "网卡", "硬盘", "CPU 信息"]
+                    ["进程管理", "系统资源", "传感器", "网卡", "硬盘", "系统信息"]
                 })
                 .iter()
                 .enumerate()
@@ -1154,7 +1157,7 @@ impl App {
                 ),
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
                 line("资源: c CPU / m 内存 / g GPU", Style::Normal),
-                line("3 传感器 / 4 网卡 / 5 硬盘 / 6 CPU 信息", Style::Normal),
+                line("3 传感器 / 4 网卡 / 5 硬盘 / 6 系统信息", Style::Normal),
                 line("硬盘: d 容量与 I/O / h SMART / R 刷新 SMART", Style::Normal),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
@@ -1165,7 +1168,7 @@ impl App {
                 2 => self.sensors(width),
                 3 => self.networks(width),
                 4 => self.disks(width).0,
-                _ => self.cpu_info(width),
+                _ => self.system_info(width),
             };
             let scroll = self.page_scroll();
             *scroll = (*scroll).min(body.len().saturating_sub(body_height));

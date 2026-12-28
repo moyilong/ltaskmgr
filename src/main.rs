@@ -28,7 +28,7 @@ fn run() -> Result<(), String> {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot]\n\nTab / 1–6 切换进程、系统资源、传感器、网卡、硬盘和 CPU 信息页面，? 查看快捷键，q 退出。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。"
+                    "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot]\n\nTab / 1–6 切换进程、系统资源、传感器、网卡、硬盘和系统信息页面，? 查看快捷键，q 退出。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。"
                 );
                 return Ok(());
             }
@@ -69,7 +69,7 @@ fn run() -> Result<(), String> {
             .chain(app.sensors(110))
             .chain(app.networks(110))
             .chain(app.disks(110).0)
-            .chain(app.cpu_info(110))
+            .chain(app.system_info(110))
         {
             println!("{}", ui::fit(&row.text, 110).trim_end());
         }
