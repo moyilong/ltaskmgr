@@ -970,12 +970,25 @@ impl App {
         if cpu.frequencies.is_empty() {
             rows.push(line("频率 N/A", Style::Muted));
         }
-        sections.push((rows.len(), "指令集 · 当前进程可用"));
+        sections.push((rows.len(), "指令集 · 当前进程支持情况"));
         if cpu.features.is_empty() {
             rows.push(line("指令集 N/A", Style::Muted));
         } else {
             let mut text = String::new();
-            for feature in &cpu.features {
+            let supported = cpu
+                .features
+                .iter()
+                .filter(|(_, supported)| *supported)
+                .count();
+            rows.push(line(
+                format!(
+                    "✔ 支持 {supported} 项   ✘ 不支持 {} 项",
+                    cpu.features.len() - supported
+                ),
+                Style::Muted,
+            ));
+            for (name, supported) in &cpu.features {
+                let feature = format!("{} {name}", if *supported { "✔" } else { "✘" });
                 if !text.is_empty() && text.width() + feature.width() + 2 > width.saturating_sub(4)
                 {
                     rows.push(line(std::mem::take(&mut text), Style::Normal));
@@ -983,7 +996,7 @@ impl App {
                 if !text.is_empty() {
                     text.push_str("  ");
                 }
-                text.push_str(feature);
+                text.push_str(&feature);
             }
             if !text.is_empty() {
                 rows.push(line(text, Style::Normal));

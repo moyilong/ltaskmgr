@@ -17,7 +17,7 @@ pub struct CpuInfo {
     pub base_mhz: Option<u64>,
     pub maximum_mhz: Option<u64>,
     pub signature: Option<String>,
-    pub features: Vec<String>,
+    pub features: Vec<(String, bool)>,
     pub frequencies: Vec<(String, u64)>,
     pub vulnerabilities: Vec<(String, String)>,
 }
@@ -65,15 +65,13 @@ impl Probe {
     }
 }
 
-fn instruction_sets() -> Vec<String> {
+fn instruction_sets() -> Vec<(String, bool)> {
     let mut features = Vec::new();
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         macro_rules! detect {
             ($($feature:tt),+ $(,)?) => {$(
-                if std::is_x86_feature_detected!($feature) {
-                    features.push($feature.to_uppercase());
-                }
+                features.push(($feature.to_uppercase(), std::is_x86_feature_detected!($feature)));
             )+};
         }
         detect!(
@@ -117,9 +115,7 @@ fn instruction_sets() -> Vec<String> {
     {
         macro_rules! detect {
             ($($feature:tt),+ $(,)?) => {$(
-                if std::arch::is_aarch64_feature_detected!($feature) {
-                    features.push($feature.to_uppercase());
-                }
+                features.push(($feature.to_uppercase(), std::arch::is_aarch64_feature_detected!($feature)));
             )+};
         }
         detect!(
@@ -136,7 +132,11 @@ fn instruction_sets() -> Vec<String> {
             if let Some((key, values)) = line.split_once(':')
                 && matches!(key.trim(), "flags" | "Features" | "isa")
             {
-                features.extend(values.split_whitespace().map(str::to_owned));
+                features.extend(
+                    values
+                        .split_whitespace()
+                        .map(|name| (name.to_owned(), true)),
+                );
                 break;
             }
         }
