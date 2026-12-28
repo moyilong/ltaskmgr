@@ -649,17 +649,6 @@ impl App {
         }
         for network in &data.networks {
             rows.push(line(&network.name, Style::Purple));
-            rows.push(line(
-                format!("MAC {}   厂商（OUI）{}", network.mac, network.vendor),
-                Style::Normal,
-            ));
-            if network.ips.is_empty() {
-                rows.push(line("IP N/A", Style::Muted));
-            } else {
-                for ip in &network.ips {
-                    rows.push(line(format!("IP {ip}"), Style::Normal));
-                }
-            }
             let link_speed = |value: Option<u64>| {
                 let Some(value) = value else {
                     return "N/A".into();
@@ -675,12 +664,21 @@ impl App {
             };
             rows.push(line(
                 format!(
-                    "连接速率 RX {}   TX {}",
+                    "MAC {}   厂商（OUI）{}   连接速率 RX {}   TX {}",
+                    network.mac,
+                    network.vendor,
                     link_speed(network.receive_link),
                     link_speed(network.transmit_link)
                 ),
                 Style::Normal,
             ));
+            if network.ips.is_empty() {
+                rows.push(line("IP N/A", Style::Muted));
+            } else {
+                for ip in &network.ips {
+                    rows.push(line(format!("IP {ip}"), Style::Normal));
+                }
+            }
             rows.push(line(
                 format!(
                     "RX 接收 ↓ {}   TX 发送 ↑ {}",
