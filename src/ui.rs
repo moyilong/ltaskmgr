@@ -982,13 +982,17 @@ impl App {
                 .count();
             rows.push(line(
                 format!(
-                    "✔ 支持 {supported} 项   ✘ 不支持 {} 项",
+                    "✔ 支持 {supported} 项   不支持 {} 项",
                     cpu.features.len() - supported
                 ),
                 Style::Muted,
             ));
             for (name, supported) in &cpu.features {
-                let feature = format!("{} {name}", if *supported { "✔" } else { "✘" });
+                let feature = if *supported {
+                    format!("✔ {name}")
+                } else {
+                    name.clone()
+                };
                 if !text.is_empty() && text.width() + feature.width() + 2 > width.saturating_sub(4)
                 {
                     rows.push(line(std::mem::take(&mut text), Style::Normal));
