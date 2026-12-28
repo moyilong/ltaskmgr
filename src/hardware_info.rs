@@ -3,8 +3,31 @@ use sysinfo::System;
 #[derive(Clone, Debug, Default)]
 pub struct MemoryModule {
     pub name: String,
+    pub manufacturer: Option<String>,
+    pub part_number: Option<String>,
     pub speed: String,
     pub configured: bool,
+}
+
+fn memory_label(value: &str) -> Option<String> {
+    let value = value.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    if value.is_empty()
+        || matches!(
+            value.to_ascii_lowercase().as_str(),
+            "unknown"
+                | "not specified"
+                | "not provided"
+                | "undefined"
+                | "to be filled by o.e.m."
+                | "to be filled by oem"
+                | "default string"
+                | "n/a"
+        )
+    {
+        None
+    } else {
+        Some(value.into())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -227,18 +250,25 @@ fn smbios_memory(table: &[u8]) -> Vec<MemoryModule> {
         };
         if header[0] == 17 && word(body, 0x0c).is_some_and(|size| size != 0) {
             let configured = memory_speed(body, 0x20, 0x58);
-            if let Some(speed) = configured.or_else(|| memory_speed(body, 0x15, 0x54)) {
-                let strings: Vec<_> = tail[..end].split(|b| *b == 0).collect();
-                let name = body
-                    .get(0x10)
+            let speed = configured.or_else(|| memory_speed(body, 0x15, 0x54));
+            let strings: Vec<_> = tail[..end].split(|b| *b == 0).collect();
+            let text = |index| {
+                body.get(index)
                     .filter(|index| **index > 0)
                     .and_then(|index| strings.get(*index as usize - 1))
-                    .map(|s| String::from_utf8_lossy(s).trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| format!("DIMM {}", result.len() + 1));
+                    .and_then(|s| memory_label(&String::from_utf8_lossy(s)))
+            };
+            let manufacturer = text(0x17);
+            let part_number = text(0x1a);
+            if speed.is_some() || manufacturer.is_some() || part_number.is_some() {
+                let name = text(0x10).unwrap_or_else(|| format!("DIMM {}", result.len() + 1));
                 result.push(MemoryModule {
                     name,
-                    speed: format!("{speed} MT/s"),
+                    manufacturer,
+                    part_number,
+                    speed: speed
+                        .map(|speed| format!("{speed} MT/s"))
+                        .unwrap_or_default(),
                     configured: configured.is_some(),
                 });
             }
@@ -368,8 +398,11 @@ fn vulnerabilities() -> Vec<(String, String)> {
 
 #[cfg(target_os = "macos")]
 mod macos_memory {
-    use super::MemoryModule;
-    use std::{ffi::c_void, ptr};
+    use super::{MemoryModule, memory_label};
+    use std::{
+        ffi::{CStr, c_void},
+        ptr,
+    };
     type Cf = *const c_void;
     #[link(name = "IOKit", kind = "framework")]
     unsafe extern "C" {
@@ -386,48 +419,77 @@ mod macos_memory {
         fn CFDataGetLength(data: Cf) -> isize;
         fn CFDataGetBytePtr(data: Cf) -> *const u8;
     }
-    pub fn read() -> Vec<MemoryModule> {
+    fn property(entry: u32, name: &CStr) -> Vec<Option<String>> {
         // SAFETY: all strings are NUL terminated. CF objects are checked before access,
-        // data is copied before releasing its owner, and owned IOKit/CF handles are released.
+        // data is copied before releasing its owner, and owned CF handles are released.
+        unsafe {
+            let key = CFStringCreateWithCString(ptr::null(), name.as_ptr(), 0x08000100);
+            if key.is_null() {
+                return Vec::new();
+            }
+            let property = IORegistryEntryCreateCFProperty(entry, key, ptr::null(), 0);
+            CFRelease(key);
+            if property.is_null() {
+                return Vec::new();
+            }
+            let mut values = Vec::new();
+            if CFGetTypeID(property) == CFDataGetTypeID() {
+                let length = CFDataGetLength(property);
+                let bytes = CFDataGetBytePtr(property);
+                if (1..=65536).contains(&length) && !bytes.is_null() {
+                    let data = std::slice::from_raw_parts(bytes, length as usize);
+                    values = data
+                        .split(|b| *b == 0)
+                        .map(|s| memory_label(&String::from_utf8_lossy(s)))
+                        .collect();
+                    // Only remove the final string terminator; empty slots retain their index.
+                    if data.last() == Some(&0) {
+                        values.pop();
+                    }
+                }
+            }
+            CFRelease(property);
+            values
+        }
+    }
+
+    pub fn read() -> Vec<MemoryModule> {
+        // SAFETY: the registry entry is kept alive through all property reads, then released.
         unsafe {
             let entry = IORegistryEntryFromPath(0, c"IODeviceTree:/memory".as_ptr());
             if entry == 0 {
                 return Vec::new();
             }
-            let key = CFStringCreateWithCString(ptr::null(), c"dimm-speeds".as_ptr(), 0x08000100);
-            if key.is_null() {
-                IOObjectRelease(entry);
-                return Vec::new();
-            }
-            let property = IORegistryEntryCreateCFProperty(entry, key, ptr::null(), 0);
-            CFRelease(key);
+            let speeds = property(entry, c"dimm-speeds");
+            let manufacturers = property(entry, c"dimm-manufacturer");
+            let part_numbers = property(entry, c"dimm-part-number");
             IOObjectRelease(entry);
-            if property.is_null() {
-                return Vec::new();
-            }
-            let mut modules = Vec::new();
-            if CFGetTypeID(property) == CFDataGetTypeID() {
-                let length = CFDataGetLength(property);
-                let bytes = CFDataGetBytePtr(property);
-                if (1..=65536).contains(&length) && !bytes.is_null() {
-                    for (index, speed) in std::slice::from_raw_parts(bytes, length as usize)
-                        .split(|b| *b == 0)
-                        .filter(|s| !s.is_empty())
-                        .enumerate()
-                    {
-                        let speed = String::from_utf8_lossy(speed).trim().to_owned();
-                        if speed.bytes().any(|b| b.is_ascii_digit()) {
-                            modules.push(MemoryModule {
-                                name: format!("DIMM {}", index + 1),
-                                speed,
-                                configured: true,
-                            });
-                        }
+            let count = speeds
+                .len()
+                .max(manufacturers.len())
+                .max(part_numbers.len());
+            (0..count)
+                .filter_map(|index| {
+                    let manufacturer = manufacturers.get(index).cloned().flatten();
+                    let part_number = part_numbers.get(index).cloned().flatten();
+                    let speed = speeds
+                        .get(index)
+                        .cloned()
+                        .flatten()
+                        .filter(|speed| speed.bytes().any(|b| b.is_ascii_digit()))
+                        .unwrap_or_default();
+                    if speed.is_empty() && manufacturer.is_none() && part_number.is_none() {
+                        return None;
                     }
-                }
-            }
-            CFRelease(property);
-            modules
+                    Some(MemoryModule {
+                        name: format!("DIMM {}", index + 1),
+                        manufacturer,
+                        part_number,
+                        speed,
+                        configured: true,
+                    })
+                })
+                .collect()
         }
     }
 }
@@ -461,6 +523,27 @@ mod tests {
         let mut empty = module(2666, 0);
         empty[0x0c..0x0e].fill(0);
         assert!(smbios_memory(&empty).is_empty());
+    }
+
+    #[test]
+    fn smbios_reads_model_without_requiring_speed() {
+        let mut table = module(0, 0);
+        table[0x15..0x17].fill(0);
+        table[0x17] = 2;
+        table[0x1a] = 3;
+        table.truncate(0x5c);
+        table.extend_from_slice(b"DIMM_A1\0 Example Vendor \0 MODEL-1234 \0\0");
+        let dimms = smbios_memory(&table);
+        assert_eq!(dimms.len(), 1);
+        assert_eq!(dimms[0].manufacturer.as_deref(), Some("Example Vendor"));
+        assert_eq!(dimms[0].part_number.as_deref(), Some("MODEL-1234"));
+        assert!(dimms[0].speed.is_empty());
+        table[0x1a] = 250;
+        assert_eq!(smbios_memory(&table)[0].part_number, None);
+        table[0x17] = 0;
+        assert!(smbios_memory(&table).is_empty());
+        assert_eq!(memory_label(" To Be Filled By O.E.M. "), None);
+        assert_eq!(memory_label("Unknown"), None);
     }
 
     #[test]

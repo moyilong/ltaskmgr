@@ -930,21 +930,31 @@ impl App {
             }
         }
         if !data.memory_modules.is_empty() {
-            sections.push((rows.len(), "内存 · 速度"));
+            sections.push((rows.len(), "内存 · 型号与速度"));
             for module in &data.memory_modules {
                 rows.push(line(
-                    format!(
-                        "{}  {}速度 {}",
-                        module.name,
-                        if module.configured {
-                            "配置"
-                        } else {
-                            "标称"
-                        },
-                        module.speed
-                    ),
+                    if module.speed.is_empty() {
+                        module.name.clone()
+                    } else {
+                        format!(
+                            "{}  {}速度 {}",
+                            module.name,
+                            if module.configured {
+                                "配置"
+                            } else {
+                                "标称"
+                            },
+                            module.speed
+                        )
+                    },
                     Style::Normal,
                 ));
+                if let Some(manufacturer) = &module.manufacturer {
+                    rows.push(line(format!("厂商 {manufacturer}"), Style::Normal));
+                }
+                if let Some(part_number) = &module.part_number {
+                    rows.push(line(format!("型号 {part_number}"), Style::Normal));
+                }
             }
         }
         sections.push((rows.len(), "频率 · 系统报告"));
