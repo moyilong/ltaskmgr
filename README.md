@@ -1,0 +1,104 @@
+# LTaskMgr
+
+Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和 macOS，不依赖 Python、Qt 或图形桌面。使用原生终端输入、ANSI 彩色界面和 Unicode 图表；可在本地终端或 SSH 会话中运行。
+
+界面保留两个 Tab：
+
+- **进程管理**：名称 / PID / 用户 / 命令行搜索，CPU / 内存 / 名称 / PID 排序，结束、强制结束、暂停与恢复进程。操作前确认并重新校验 PID 和启动时间。
+- **系统资源**：CPU 和内存 60 秒曲线、每个逻辑核心进度条、GPU 使用率与显存、磁盘容量与空闲空间、磁盘读写曲线、网络收发曲线，以及温度 / 电压 / 电流 / 功率 / 风扇传感器。
+
+采样在后台线程执行；界面可独立响应输入。资源页支持滚动，不限制磁盘、GPU 或传感器数量。无权限或驱动未提供的数据会显示 `N/A` 或说明，不生成模拟读数。
+
+## 构建与启动
+
+安装 Rust **1.95 或更新版本**及对应平台的本地编译工具，然后在项目目录运行：
+
+```sh
+cargo run --release
+```
+
+或者构建后直接运行，不需要 Rust 运行时：
+
+```sh
+cargo build --release --locked
+# Linux / macOS
+./target/release/ltaskmgr
+# Windows PowerShell
+.\target\release\ltaskmgr.exe
+```
+
+- Linux：需要 C 链接器，Debian/Ubuntu 通常由 `build-essential` 提供。
+- macOS：需要 Xcode Command Line Tools (`xcode-select --install`)。
+- Windows：使用 MSVC Rust 工具链和 Visual Studio Build Tools 的 C++ 桌面开发组件。推荐 Windows Terminal / PowerShell；程序启动后会启用 UTF-8 和 VT 输出，退出时恢复原设置。
+- 建议终端尺寸 **100 × 30** 或更大；最低 **60 × 16**。使用支持中文和方块字符的等宽终端字体。
+
+```sh
+ltaskmgr --interval 500    # 500 / 1000 / 2000 / 5000 毫秒
+ltaskmgr --snapshot        # 输出一次真实资源报告；支持重定向与非交互终端
+ltaskmgr --help
+```
+
+`--snapshot` 会等待一个采样周期以计算 CPU 和 I/O 增量；它只包含当前观测点，不会生成历史曲线数据。
+
+## 快捷键
+
+| 场景 | 按键 | 功能 |
+| --- | --- | --- |
+| 全局 | `Tab` / `1` / `2` | 切换两个 Tab |
+| 全局 | `Space` | 暂停 / 恢复采样显示 |
+| 全局 | `+` / `-` | 加快 / 减慢刷新 |
+| 全局 | `?` | 帮助；任意键返回 |
+| 全局 | `q` / `Ctrl+C` | 退出并恢复终端 |
+| 列表 / 资源 | `↑` / `↓` | 选择进程 / 滚动资源 |
+| 列表 / 资源 | `PgUp` / `PgDn` / `Home` / `End` | 翻页 / 跳到开头或结尾 |
+| 进程 | `/`，然后输入 | 搜索；`Enter` 完成，`Esc` 清除 |
+| 进程 | `c` / `m` / `n` / `i` | 按 CPU / 内存 / 名称 / PID 排序 |
+| 进程 | `o` | 反转排序方向 |
+| 进程 | `t` / `k` | 请求结束 / 强制结束 |
+| 进程 | `p` / `r` | 暂停 / 恢复进程 |
+| 确认 | `y` | 执行已捕获的进程操作 |
+| 确认 | `n` / `Esc` / `Enter` | 取消（默认） |
+| 资源 | `c` / `g` / `d` / `s` | 跳到 CPU / GPU / 磁盘 / 传感器 |
+
+搜索和确认时，普通字母按当前输入模式处理；`Ctrl+C` 始终退出。进程选择按 PID + 启动时间保持，避免排序刷新时误操作邻近行。
+
+## 跨平台能力
+
+| 项目 | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| CPU、内存、进程、磁盘容量、网络 | 支持 | 支持 | 支持 |
+| GPU 使用率 / 显存 | 驱动提供时支持 | 系统计数器提供时支持 | 系统提供时支持；统一内存显存容量可能为 N/A |
+| 磁盘读写速率 | 支持 | 支持 | 支持 |
+| 磁盘活动 / 空闲时间比例 | `/proc/diskstats` | 当前 N/A | 当前 N/A |
+| 温度 | hwmon；sysinfo thermal 回退 | 系统传感器接口，设备依赖 | 系统 SMC / HID 接口，设备依赖 |
+| 电压 / 电流 / 功率 / 风扇 | hwmon 导出时可用 | 当前未接入 | 当前未接入 |
+| 请求结束 / 暂停 / 恢复 | 支持，受权限限制 | 当前不支持 | 支持，受权限限制 |
+| 强制结束 | 支持，受权限限制 | 支持，受权限限制 | 支持，受权限限制 |
+
+基础采集由 `sysinfo` 实现，Linux 扩展读取 `/sys/class/hwmon` 与 `/proc/diskstats`。GPU 能否显示占用取决于硬件与驱动；程序不会安装驱动、自动提权或修改系统配置。缺少某项硬件接口不影响其余页面。
+
+CPU 进程占用按整机总算力归一化为 0–100%；进程内存为 RSS，共享页可能重复计数。系统已用内存按总量减可用量计算。磁盘容量的“空闲空间”与设备“空闲时间比例”分别显示。分区/设备 I/O 可能重叠，不进行磁盘全局求和。
+
+曲线按真实时间显示最近 60 秒，采样前和暂停期间不填造数据。刷新间隔是目标值；采集耗时也计入 I/O 速率。正常退出、Ctrl+C 和 Rust 错误返回会恢复终端模式；不可捕获的强制终止无法保证清理。
+
+## 验证
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+测试覆盖真实系统采集、hwmon 单位换算、磁盘计数器、历史时间窗口、Unicode 终端裁剪、进程身份保护与操作确认、CLI 参数以及非交互快照。`.github/workflows/ci.yml` 配置了 Linux / Windows / macOS 的编译、测试与二进制产物；需要在远端实际运行后才能确认对应平台的结果。
+
+## 结构
+
+```text
+src/main.rs       启动参数和事件循环
+src/terminal.rs   Windows Console / Unix termios 与终端恢复
+src/ui.rs         两个 Tab、键盘操作、图表和布局
+src/collector.rs  跨平台采集线程与进程操作
+src/hardware.rs   Linux hwmon / diskstats
+src/model.rs      快照、速率与 60 秒历史
+tests/cli.rs      可执行程序冒烟测试
+```

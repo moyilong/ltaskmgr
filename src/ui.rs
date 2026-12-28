@@ -1,0 +1,893 @@
+use crate::{
+    collector::{Action, Command},
+    model::{History, Identity, Process, Snapshot, bytes, percent, speed},
+    terminal::Key,
+};
+use std::{
+    cmp::Ordering,
+    io::{self, Write},
+    time::Duration,
+};
+use unicode_width::UnicodeWidthChar;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Style {
+    Normal,
+    Muted,
+    Accent,
+    Purple,
+    Header,
+    Selected,
+    Warning,
+}
+impl Style {
+    fn ansi(self) -> &'static str {
+        match self {
+            Self::Normal => "\x1b[0;37m",
+            Self::Muted => "\x1b[0;90m",
+            Self::Accent => "\x1b[0;96m",
+            Self::Purple => "\x1b[0;95m",
+            Self::Header => "\x1b[1;96m",
+            Self::Selected => "\x1b[30;106m",
+            Self::Warning => "\x1b[0;93m",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub text: String,
+    pub style: Style,
+}
+fn line(text: impl Into<String>, style: Style) -> Line {
+    Line {
+        text: text.into(),
+        style,
+    }
+}
+
+pub fn fit(text: &str, width: usize) -> String {
+    let mut output = String::new();
+    let mut used = 0;
+    for c in text.chars().filter(|c| !c.is_control()) {
+        let size = c.width().unwrap_or(0);
+        if used + size > width {
+            break;
+        }
+        output.push(c);
+        used += size;
+    }
+    output.extend(std::iter::repeat_n(' ', width - used));
+    output
+}
+
+fn bar(value: f64, width: usize) -> String {
+    let filled = (value.clamp(0.0, 100.0) * width as f64 / 100.0).round() as usize;
+    format!(
+        "{}{}",
+        "█".repeat(filled),
+        "░".repeat(width.saturating_sub(filled))
+    )
+}
+
+fn chart(values: &[Option<f64>], maximum: f64, height: usize) -> Vec<String> {
+    const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    (0..height)
+        .rev()
+        .map(|row| {
+            values
+                .iter()
+                .map(|value| match value {
+                    None => ' ',
+                    Some(value) => {
+                        let levels = (value.max(0.0) / maximum.max(1.0) * height as f64 * 8.0)
+                            .round() as usize;
+                        let level = levels.saturating_sub(row * 8).min(8);
+                        if level == 0 && row == 0 {
+                            '·'
+                        } else {
+                            BLOCKS[level]
+                        }
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sort {
+    Cpu,
+    Memory,
+    Name,
+    Pid,
+}
+impl Sort {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::Memory => "内存",
+            Self::Name => "名称",
+            Self::Pid => "PID",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Pending {
+    pub target: Identity,
+    pub name: String,
+    pub action: Action,
+}
+
+pub enum Effect {
+    None,
+    Quit,
+    Worker(Command),
+}
+
+pub struct App {
+    pub snapshot: Option<Snapshot>,
+    pub history: History,
+    pub tab: usize,
+    pub query: String,
+    pub searching: bool,
+    pub sort: Sort,
+    pub descending: bool,
+    pub selected: Option<Identity>,
+    pub process_scroll: usize,
+    pub resource_scroll: usize,
+    pub paused: bool,
+    pub interval: Duration,
+    pub pending: Option<Pending>,
+    pub message: String,
+    pub help: bool,
+}
+
+impl App {
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            snapshot: None,
+            history: History::default(),
+            tab: 0,
+            query: String::new(),
+            searching: false,
+            sort: Sort::Cpu,
+            descending: true,
+            selected: None,
+            process_scroll: 0,
+            resource_scroll: 0,
+            paused: false,
+            interval,
+            pending: None,
+            message: "正在建立采样基线…".into(),
+            help: false,
+        }
+    }
+    pub fn update(&mut self, snapshot: Snapshot) {
+        if self.paused {
+            return;
+        }
+        self.history.update(&snapshot);
+        self.snapshot = Some(snapshot);
+        self.reconcile_selection();
+    }
+    pub fn processes(&self) -> Vec<&Process> {
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+        let query = self.query.to_lowercase();
+        let mut rows: Vec<_> = snapshot
+            .processes
+            .iter()
+            .filter(|p| {
+                query.is_empty()
+                    || p.name.to_lowercase().contains(&query)
+                    || p.command.to_lowercase().contains(&query)
+                    || p.user.to_lowercase().contains(&query)
+                    || p.identity.pid.to_string().contains(&query)
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            let ordering = match self.sort {
+                Sort::Cpu => a.cpu.partial_cmp(&b.cpu).unwrap_or(Ordering::Equal),
+                Sort::Memory => a.memory.cmp(&b.memory),
+                Sort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                Sort::Pid => a.identity.pid.cmp(&b.identity.pid),
+            };
+            let ordering = if self.descending {
+                ordering.reverse()
+            } else {
+                ordering
+            };
+            ordering.then_with(|| a.identity.pid.cmp(&b.identity.pid))
+        });
+        rows
+    }
+    fn reconcile_selection(&mut self) {
+        let rows = self.processes();
+        if !rows
+            .iter()
+            .any(|p| Some(&p.identity) == self.selected.as_ref())
+        {
+            self.selected = rows.first().map(|p| p.identity.clone());
+        }
+    }
+    fn navigate(&mut self, delta: isize) {
+        if self.tab == 1 {
+            self.resource_scroll = self.resource_scroll.saturating_add_signed(delta);
+            return;
+        }
+        let rows = self.processes();
+        let index = rows
+            .iter()
+            .position(|p| Some(&p.identity) == self.selected.as_ref())
+            .unwrap_or(0);
+        let next = index
+            .saturating_add_signed(delta)
+            .min(rows.len().saturating_sub(1));
+        self.selected = rows.get(next).map(|p| p.identity.clone());
+    }
+    fn ask_action(&mut self, action: Action) {
+        if !action.supported() {
+            self.message = format!("当前平台不支持{}；Windows 可用 k 强制结束", action.title());
+            return;
+        }
+        if let Some(p) = self
+            .processes()
+            .into_iter()
+            .find(|p| Some(&p.identity) == self.selected.as_ref())
+        {
+            if p.identity.pid <= 1 || p.identity.pid == std::process::id() || p.identity.start == 0
+            {
+                self.message = "不能操作关键进程、本程序或身份未知的进程".into();
+                return;
+            }
+            self.pending = Some(Pending {
+                target: p.identity.clone(),
+                name: p.name.clone(),
+                action,
+            });
+        }
+    }
+    pub fn input(&mut self, key: Key, width: usize, height: usize) -> Effect {
+        if key == Key::Quit {
+            return Effect::Quit;
+        }
+        if let Some(pending) = self.pending.clone() {
+            match key {
+                Key::Char('y' | 'Y') => {
+                    self.pending = None;
+                    return Effect::Worker(Command::Act(pending.target, pending.action));
+                }
+                Key::Escape | Key::Enter | Key::Char('n' | 'N') => {
+                    self.pending = None;
+                    self.message = "已取消操作".into();
+                }
+                _ => {}
+            }
+            return Effect::None;
+        }
+        if self.help {
+            self.help = false;
+            return Effect::None;
+        }
+        if self.searching {
+            match key {
+                Key::Escape => {
+                    self.searching = false;
+                    self.query.clear();
+                }
+                Key::Enter => self.searching = false,
+                Key::Backspace => {
+                    self.query.pop();
+                }
+                Key::Char(c) if !c.is_control() && self.query.len() < 256 => self.query.push(c),
+                _ => {}
+            }
+            self.reconcile_selection();
+            return Effect::None;
+        }
+        let page = height.saturating_sub(10).max(1) as isize;
+        match key {
+            Key::Char('q') => return Effect::Quit,
+            Key::Tab => self.tab = 1 - self.tab,
+            Key::Char('1') => self.tab = 0,
+            Key::Char('2') => self.tab = 1,
+            Key::Char('?') => self.help = true,
+            Key::Char(' ') => {
+                self.paused = !self.paused;
+                return Effect::Worker(Command::Pause(self.paused));
+            }
+            Key::Char('+') | Key::Char('-') => {
+                let intervals = [500, 1000, 2000, 5000];
+                let current = intervals
+                    .iter()
+                    .position(|&ms| ms == self.interval.as_millis())
+                    .unwrap_or(1);
+                let next = if key == Key::Char('+') {
+                    current.saturating_sub(1)
+                } else {
+                    (current + 1).min(3)
+                };
+                self.interval = Duration::from_millis(intervals[next] as u64);
+                return Effect::Worker(Command::Interval(self.interval));
+            }
+            Key::Up | Key::Char('j') => self.navigate(-1),
+            Key::Down | Key::Char('l') => self.navigate(1),
+            Key::PageUp => self.navigate(-page),
+            Key::PageDown => self.navigate(page),
+            Key::Home => {
+                if self.tab == 1 {
+                    self.resource_scroll = 0;
+                } else {
+                    self.selected = self.processes().first().map(|p| p.identity.clone());
+                }
+            }
+            Key::End => {
+                if self.tab == 1 {
+                    self.resource_scroll = usize::MAX;
+                } else {
+                    self.selected = self.processes().last().map(|p| p.identity.clone());
+                }
+            }
+            Key::Char('/') if self.tab == 0 => self.searching = true,
+            Key::Escape => {
+                self.query.clear();
+                self.reconcile_selection();
+            }
+            Key::Char('c' | 'm' | 'n' | 'i') if self.tab == 0 => {
+                self.sort = match key {
+                    Key::Char('m') => Sort::Memory,
+                    Key::Char('n') => Sort::Name,
+                    Key::Char('i') => Sort::Pid,
+                    _ => Sort::Cpu,
+                };
+                self.descending = matches!(self.sort, Sort::Cpu | Sort::Memory);
+            }
+            Key::Char('o') if self.tab == 0 => self.descending = !self.descending,
+            Key::Char('t') if self.tab == 0 => self.ask_action(Action::Terminate),
+            Key::Char('k') if self.tab == 0 => self.ask_action(Action::Kill),
+            Key::Char('p') if self.tab == 0 => self.ask_action(Action::Suspend),
+            Key::Char('r') if self.tab == 0 => self.ask_action(Action::Resume),
+            Key::Char(c @ ('c' | 'g' | 'd' | 's')) if self.tab == 1 => {
+                let (_, anchors) = self.resources(width);
+                self.resource_scroll = anchors
+                    .iter()
+                    .find(|(key, _)| *key == c)
+                    .map(|(_, offset)| *offset)
+                    .unwrap_or(0);
+            }
+            _ => {}
+        }
+        Effect::None
+    }
+
+    pub fn resources(&self, width: usize) -> (Vec<Line>, Vec<(char, usize)>) {
+        let Some(data) = &self.snapshot else {
+            return (
+                vec![line("正在读取 CPU、磁盘、GPU 和传感器…", Style::Muted)],
+                Vec::new(),
+            );
+        };
+        let mut rows = Vec::new();
+        let mut anchors = vec![('c', 0)];
+        let half = width.saturating_sub(3) / 2;
+        let mem = percent(data.memory_used, data.memory_total);
+        rows.push(line(
+            format!(
+                "{} │ {}",
+                fit(
+                    &format!("CPU  {:.1}%  {}", data.cpu, bar(data.cpu, 18)),
+                    half
+                ),
+                fit(&format!("内存  {mem:.1}%  {}", bar(mem, 18)), half)
+            ),
+            Style::Header,
+        ));
+        rows.push(line(
+            format!(
+                "{} │ {}",
+                fit(
+                    &format!("{} 个逻辑处理器 · 纵轴 0–100%", data.cores.len()),
+                    half
+                ),
+                fit(
+                    &format!(
+                        "{} / {}",
+                        bytes(data.memory_used as f64),
+                        bytes(data.memory_total as f64)
+                    ),
+                    half
+                )
+            ),
+            Style::Muted,
+        ));
+        let cpu = chart(&self.history.buckets("cpu", data.at, half), 100.0, 4);
+        let memory = chart(&self.history.buckets("memory", data.at, half), 100.0, 4);
+        for (cpu, mem) in cpu.into_iter().zip(memory) {
+            rows.push(line(format!("{cpu} │ {mem}"), Style::Accent));
+        }
+        rows.push(line(
+            format!(
+                "{} │ {}",
+                fit("← 最近 60 秒                          现在 →", half),
+                fit("← 最近 60 秒                          现在 →", half)
+            ),
+            Style::Muted,
+        ));
+        rows.push(line(
+            format!(
+                "交换空间  {} / {}   {}",
+                bytes(data.swap_used as f64),
+                bytes(data.swap_total as f64),
+                bar(percent(data.swap_used, data.swap_total), 18)
+            ),
+            Style::Purple,
+        ));
+        rows.push(line("逻辑处理器", Style::Header));
+        let columns = (width / 24).max(1);
+        for (chunk_index, chunk) in data.cores.chunks(columns).enumerate() {
+            let base = chunk_index * columns;
+            let text = chunk
+                .iter()
+                .enumerate()
+                .map(|(i, value)| {
+                    fit(
+                        &format!("#{:<3} {} {:>5.1}%", base + i, bar(*value, 9), value),
+                        width / columns,
+                    )
+                })
+                .collect::<String>();
+            rows.push(line(text, Style::Accent));
+        }
+        rows.push(line("", Style::Normal));
+        rows.push(line(
+            format!(
+                "网络  ↓ {}   ↑ {}  (所有接口合计)",
+                speed(data.recv),
+                speed(data.sent)
+            ),
+            Style::Header,
+        ));
+        let rx = self.history.buckets("recv", data.at, half);
+        let tx = self.history.buckets("sent", data.at, half);
+        let maximum = rx
+            .iter()
+            .chain(&tx)
+            .flatten()
+            .copied()
+            .fold(1024.0f64, f64::max);
+        for (rx, tx) in chart(&rx, maximum, 2)
+            .into_iter()
+            .zip(chart(&tx, maximum, 2))
+        {
+            rows.push(line(format!("{rx} │ {tx}"), Style::Accent));
+        }
+        rows.push(line(
+            format!("网络图纵轴自动缩放：0–{}/s", bytes(maximum)),
+            Style::Muted,
+        ));
+        rows.push(line("", Style::Normal));
+        anchors.push(('g', rows.len()));
+        rows.push(line("GPU · 图形处理器", Style::Header));
+        if data.gpus.is_empty() {
+            rows.push(line(
+                "没有可读取的 GPU。驱动未导出的指标显示 N/A。",
+                Style::Muted,
+            ));
+        }
+        for gpu in &data.gpus {
+            rows.push(line(format!("{}  [{}]", gpu.name, gpu.id), Style::Purple));
+            rows.push(line(
+                format!(
+                    "使用率 {}   显存 {} / {}",
+                    gpu.usage
+                        .map(|v| format!("{v:.1}% {}", bar(v, 18)))
+                        .unwrap_or_else(|| "N/A".into()),
+                    gpu.used
+                        .map(|v| bytes(v as f64))
+                        .unwrap_or_else(|| "N/A".into()),
+                    gpu.total
+                        .map(|v| bytes(v as f64))
+                        .unwrap_or_else(|| "N/A".into())
+                ),
+                Style::Normal,
+            ));
+            for text in chart(
+                &self
+                    .history
+                    .buckets(&format!("gpu:{}", gpu.id), data.at, width),
+                100.0,
+                2,
+            ) {
+                rows.push(line(text, Style::Purple));
+            }
+        }
+        rows.push(line("", Style::Normal));
+        anchors.push(('d', rows.len()));
+        rows.push(line("磁盘 · 容量 / 空闲空间 / I/O", Style::Header));
+        if data.disks.is_empty() {
+            rows.push(line("未发现可读取的磁盘分区", Style::Muted));
+        }
+        for disk in &data.disks {
+            rows.push(line(
+                format!("{} → {}", disk.name, disk.mount),
+                Style::Purple,
+            ));
+            let used = percent(disk.total.saturating_sub(disk.free), disk.total);
+            rows.push(line(
+                format!(
+                    "已用 {used:.1}% {}  可用 {} / {}",
+                    bar(used, 24),
+                    bytes(disk.free as f64),
+                    bytes(disk.total as f64)
+                ),
+                Style::Normal,
+            ));
+            rows.push(line(
+                format!(
+                    "读 {}  写 {}   {}",
+                    speed(disk.read),
+                    speed(disk.write),
+                    disk.busy
+                        .map(|v| format!("活动 {v:.1}% / 空闲 {:.1}%", 100.0 - v))
+                        .unwrap_or_else(|| "活动率 N/A".into())
+                ),
+                Style::Muted,
+            ));
+            let points = self
+                .history
+                .buckets(&format!("disk:{}", disk.id), data.at, width);
+            let max = points.iter().flatten().copied().fold(1024.0, f64::max);
+            for text in chart(&points, max, 2) {
+                rows.push(line(text, Style::Accent));
+            }
+            rows.push(line(
+                format!("读写合计 · 图纵轴 0–{}/s", bytes(max)),
+                Style::Muted,
+            ));
+        }
+        rows.push(line(
+            "分区和设备统计可能重叠；磁盘活动率目前仅 Linux 提供。",
+            Style::Muted,
+        ));
+        rows.push(line("", Style::Normal));
+        anchors.push(('s', rows.len()));
+        rows.push(line(
+            "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇",
+            Style::Header,
+        ));
+        if data.sensors.is_empty() {
+            rows.push(line("系统没有提供可读取的硬件传感器。", Style::Muted));
+        }
+        for sensor in &data.sensors {
+            let exceeded = sensor.limit.is_some_and(|limit| sensor.value >= limit);
+            let gauge = sensor
+                .limit
+                .filter(|v| *v > 0.0)
+                .map(|limit| {
+                    format!(
+                        "{} 上限 {limit:.1} {}",
+                        bar(sensor.value / limit * 100.0, 12),
+                        sensor.unit
+                    )
+                })
+                .unwrap_or_default();
+            rows.push(line(
+                format!(
+                    "{} {} {:>8.2} {:<3}  {} {}",
+                    fit(sensor.kind, 4),
+                    fit(&sensor.name, width.saturating_sub(54).max(12)),
+                    sensor.value,
+                    sensor.unit,
+                    gauge,
+                    if exceeded { "! 超限" } else { "" }
+                ),
+                if exceeded {
+                    Style::Warning
+                } else {
+                    Style::Normal
+                },
+            ));
+        }
+        rows.push(line(
+            "电压/电流：Linux hwmon；Windows/macOS 仅显示系统实际导出的温度。",
+            Style::Muted,
+        ));
+        for note in &data.notes {
+            rows.push(line(note, Style::Warning));
+        }
+        (rows, anchors)
+    }
+
+    pub fn render(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if width < 60 || height < 16 {
+            return vec![line(
+                "终端太小，请至少调整到 60 列 × 16 行。q / Ctrl+C 退出",
+                Style::Warning,
+            )];
+        }
+        let mut rows = vec![
+            line(
+                format!(
+                    "LTaskMgr  任务管理器   {}   {}   {:.1}s",
+                    std::env::consts::OS,
+                    if self.paused { "已暂停" } else { "实时" },
+                    self.interval.as_secs_f64()
+                ),
+                Style::Header,
+            ),
+            line(
+                if self.tab == 0 {
+                    "[1 进程管理]   2 系统资源     Tab 切换"
+                } else {
+                    " 1 进程管理   [2 系统资源]    Tab 切换"
+                },
+                Style::Accent,
+            ),
+        ];
+        let body_height = height - 4;
+        if self.help {
+            rows.extend([
+                line("快捷键 · 按任意键返回", Style::Header),
+                line(
+                    "Tab / 1 / 2   切换 Tab       Space 暂停/恢复刷新",
+                    Style::Normal,
+                ),
+                line(
+                    "+ / -         加快/减慢刷新  q / Ctrl+C 退出",
+                    Style::Normal,
+                ),
+                line(
+                    "↑ / ↓         选择或滚动     PgUp / PgDn 翻页",
+                    Style::Normal,
+                ),
+                line("Home / End    跳到开头/结尾", Style::Normal),
+                line("进程: / 搜索  Enter 完成搜索  Esc 清除", Style::Normal),
+                line(
+                    "进程: c CPU / m 内存 / n 名称 / i PID 排序; o 反转",
+                    Style::Normal,
+                ),
+                line(
+                    "进程: t 请求结束 / k 强制结束 / p 暂停 / r 恢复",
+                    Style::Normal,
+                ),
+                line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
+                line("资源: c CPU / g GPU / d 磁盘 / s 传感器", Style::Normal),
+                line(
+                    "Windows 仅支持 k 强制结束；Unix 支持上述信号。",
+                    Style::Muted,
+                ),
+                line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
+                line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
+            ]);
+        } else if self.tab == 1 {
+            let (body, _) = self.resources(width);
+            self.resource_scroll = self
+                .resource_scroll
+                .min(body.len().saturating_sub(body_height));
+            rows.extend(
+                body.into_iter()
+                    .skip(self.resource_scroll)
+                    .take(body_height),
+            );
+        } else {
+            rows.push(line(
+                format!(
+                    "{}{}{}   排序: {} {}",
+                    if self.searching {
+                        "/ 编辑搜索: "
+                    } else {
+                        "搜索: "
+                    },
+                    self.query,
+                    if self.searching {
+                        "▏"
+                    } else {
+                        "  (/ 输入)"
+                    },
+                    self.sort.name(),
+                    if self.descending { "↓" } else { "↑" }
+                ),
+                Style::Muted,
+            ));
+            let name_width = width.saturating_sub(57).clamp(12, 42);
+            rows.push(line(
+                format!(
+                    " {} {} {} {} {} {}",
+                    fit("PID", 7),
+                    fit("进程名称", name_width),
+                    fit("CPU", 15),
+                    fit("内存", 12),
+                    fit("用户", 10),
+                    "状态"
+                ),
+                Style::Header,
+            ));
+            let visible = body_height.saturating_sub(4);
+            let processes = self.processes();
+            let selected = processes
+                .iter()
+                .position(|p| Some(&p.identity) == self.selected.as_ref())
+                .unwrap_or(0);
+            let mut offset = self.process_scroll;
+            if selected < offset {
+                offset = selected;
+            }
+            if selected >= offset + visible {
+                offset = selected.saturating_sub(visible.saturating_sub(1));
+            }
+            for p in processes.iter().skip(offset).take(visible) {
+                let is_selected = Some(&p.identity) == self.selected.as_ref();
+                rows.push(line(
+                    format!(
+                        "{}{} {} {} {} {} {}",
+                        if is_selected { "›" } else { " " },
+                        fit(&p.identity.pid.to_string(), 7),
+                        fit(&p.name, name_width),
+                        fit(&format!("{:>5.1}% {}", p.cpu, bar(p.cpu, 7)), 15),
+                        fit(&bytes(p.memory as f64), 12),
+                        fit(&p.user, 10),
+                        p.status
+                    ),
+                    if is_selected {
+                        Style::Selected
+                    } else {
+                        Style::Normal
+                    },
+                ));
+            }
+            let selected_command = processes
+                .get(selected)
+                .map(|p| p.command.clone())
+                .unwrap_or_default();
+            let count = processes.len();
+            self.process_scroll = offset;
+            while rows.len() < height - 4 {
+                rows.push(line("", Style::Normal));
+            }
+            rows.push(line(
+                format!("{count} 个匹配进程 · CPU 为整机占比 · RSS 可能重复计算共享页"),
+                Style::Muted,
+            ));
+            rows.push(line(format!("命令: {selected_command}"), Style::Muted));
+        }
+        rows.truncate(height - 2);
+        while rows.len() < height - 2 {
+            rows.push(line("", Style::Normal));
+        }
+        if let Some(pending) = &self.pending {
+            rows.push(line(
+                format!(
+                    "确认{} {} (PID {})？未保存数据可能丢失。",
+                    pending.action.title(),
+                    pending.name,
+                    pending.target.pid
+                ),
+                Style::Warning,
+            ));
+            rows.push(line("[y 确认] [n / Esc / Enter 取消]", Style::Warning));
+        } else {
+            let status = if self.paused {
+                "已暂停刷新，显示暂停前的数据".to_string()
+            } else if let Some(s) = &self.snapshot {
+                if self.message == "正在建立采样基线…" {
+                    format!(
+                        "CPU {:.1}% · 内存 {:.1}% · {} 进程 · {:.1}s 前采样",
+                        s.cpu,
+                        percent(s.memory_used, s.memory_total),
+                        s.processes.len(),
+                        s.at.elapsed().as_secs_f64()
+                    )
+                } else {
+                    self.message.clone()
+                }
+            } else {
+                self.message.clone()
+            };
+            rows.push(line(status, Style::Muted));
+            rows.push(line(
+                if self.tab == 0 {
+                    "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出"
+                } else {
+                    "↑↓/PgUp/PgDn滚动 c CPU g GPU d磁盘 s传感器 | ?帮助 q退出"
+                },
+                Style::Accent,
+            ));
+        }
+        rows
+    }
+}
+
+pub fn paint(
+    rows: &[Line],
+    width: usize,
+    height: usize,
+    previous: &mut Vec<String>,
+) -> io::Result<()> {
+    let mut frame = String::new();
+    if previous.len() != height {
+        frame.push_str("\x1b[2J");
+        previous.clear();
+        previous.resize(height, String::new());
+    }
+    for (index, old) in previous.iter_mut().enumerate() {
+        let content = rows
+            .get(index)
+            .map(|row| format!("{}{}", row.style.ansi(), fit(&row.text, width)))
+            .unwrap_or_else(|| fit("", width));
+        if *old != content {
+            frame.push_str(&format!("\x1b[{};1H\x1b[0m\x1b[2K{}", index + 1, content));
+            *old = content;
+        }
+    }
+    if frame.is_empty() {
+        return Ok(());
+    }
+    frame.push_str("\x1b[0m");
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(frame.as_bytes())?;
+    stdout.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unicode_clipping_and_terminal_injection() {
+        assert_eq!(fit("中文abc", 5), "中文a");
+        assert_eq!(fit("中", 1), " ");
+        assert!(!fit("bad\x1b[31m\r\n", 20).contains('\x1b'));
+    }
+    #[test]
+    fn small_terminal_and_search_accept_unicode() {
+        let mut app = App::new(Duration::from_secs(1));
+        assert!(app.render(20, 8)[0].text.contains("终端太小"));
+        app.input(Key::Char('/'), 100, 30);
+        app.input(Key::Char('中'), 100, 30);
+        app.input(Key::Char('文'), 100, 30);
+        app.input(Key::Backspace, 100, 30);
+        assert_eq!(app.query, "中");
+        app.input(Key::Escape, 100, 30);
+        assert!(app.query.is_empty());
+    }
+    #[test]
+    fn confirmation_captures_identity_and_defaults_to_cancel() {
+        let mut app = App::new(Duration::from_secs(1));
+        app.pending = Some(Pending {
+            target: Identity {
+                pid: 123,
+                start: 45,
+            },
+            name: "fixture".into(),
+            action: Action::Kill,
+        });
+        assert!(matches!(app.input(Key::Enter, 100, 30), Effect::None));
+        assert!(app.pending.is_none());
+        app.pending = Some(Pending {
+            target: Identity {
+                pid: 123,
+                start: 45,
+            },
+            name: "fixture".into(),
+            action: Action::Kill,
+        });
+        assert!(matches!(
+            app.input(Key::Char('y'), 100, 30),
+            Effect::Worker(Command::Act(
+                Identity {
+                    pid: 123,
+                    start: 45
+                },
+                Action::Kill
+            ))
+        ));
+    }
+    #[test]
+    fn chart_distinguishes_zero_and_unavailable() {
+        let rows = chart(&[None, Some(0.0), Some(100.0)], 100.0, 2);
+        assert_eq!(rows[0], "  █");
+        assert_eq!(rows[1], " ·█");
+    }
+}
