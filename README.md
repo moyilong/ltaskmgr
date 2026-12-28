@@ -127,9 +127,9 @@ SMART 使用各平台原生接口，不再依赖 libatasmart、smartctl 或 nvme
 
 - Linux：SATA/ATA 通过 `SG_IO` 的只读 ATA PASS-THROUGH 查询，NVMe 通过 `NVME_IOCTL_ADMIN_CMD` 读取健康日志。
 - Windows：通过 `DeviceIoControl` 查询物理磁盘；SATA 使用 ATA PASS-THROUGH，失败时尝试 SCSI/SAT 直通，NVMe 使用存储协议属性查询。
-- macOS：通过 IOKit SMART 插件读取。编译时使用 Xcode/Command Line Tools 的 SDK 声明，不猜测私有接口布局。ATA 接口和 NVMe 接口分别按 SDK 中的头文件启用；标准 SDK 未提供 NVMe SMART 头文件时，NVMe 健康日志不可用。驱动未导出接口的设备保留读取错误与未知状态。
+- macOS：通过 IOKit SMART 插件读取。ATA 使用 Xcode/Command Line Tools 的 SDK 声明；NVMe 优先使用 SDK 的 `NVMeSMARTLibExternal.h` / `NVMeSMARTLib.h`，缺少时使用内置兼容声明。兼容声明保留接口 UUID、COM 前缀、版本字段和保留槽，并在编译时检查 64 位布局。不需要安装 smartctl，也不需要修改系统 SDK。驱动未导出接口的设备保留读取错误与未知状态。
 
-macOS 会沿磁盘的 IOKit 父节点继续查找 SMART 插件，不在第一个存储节点停止。读取失败时区分构建 SDK 缺少头文件、插件创建失败、接口查询失败和日志读取失败，并保留系统错误码。`NVMe SMART backend unavailable: build SDK lacks NVMeSMARTLib.h` 表示此构建没有编入 NVMe 后端，不能据此判断磁盘不支持 SMART；提升运行权限也不会启用缺失的后端。
+macOS 会沿磁盘的 IOKit 父节点继续查找 SMART 插件，不在第一个存储节点停止。NVMe 后端始终编入；读取失败时区分插件创建失败、接口查询失败和日志读取失败，并保留系统错误码。SDK 没有 NVMe 头文件不再导致后端被排除；是否能读取具体设备仍取决于驱动导出的接口和运行权限。
 
 Windows 通常需要以管理员身份启动，Linux/macOS 通常需要 root 或适当设备访问权限。USB 转接盒、RAID 和部分控制器能否透传 SMART，取决于所用后端和设备支持。Linux 枚举物理 ATA/SCSI 块设备与 NVMe 控制器，不把分区重复显示为磁盘；NVMe 每个控制器读取一次健康日志。
 
@@ -147,7 +147,7 @@ NVMe 显示关键警告、已用寿命、备用空间、累计读写量、介质
 | GPU 使用率 / 显存 | 驱动提供时支持 | 系统计数器提供时支持 | 系统提供时支持；统一内存显存容量可能为 N/A |
 | 磁盘读写速率 | 支持 | 支持 | 支持 |
 | 磁盘活动 / 空闲时间比例 | `/proc/diskstats` | 当前 N/A | 当前 N/A |
-| SATA / NVMe SMART | 原生 SG_IO / NVMe ioctl | 原生 ATA、SAT / NVMe 存储协议查询 | IOKit SMART；受 SDK 与驱动接口限制 |
+| SATA / NVMe SMART | 原生 SG_IO / NVMe ioctl | 原生 ATA、SAT / NVMe 存储协议查询 | IOKit SMART；NVMe 内置兼容声明，依赖驱动支持 |
 | 温度 | hwmon；sysinfo thermal 回退 | 系统温度传感器 + WDDM GPU 温度，设备依赖 | 系统 SMC / HID 接口，设备依赖 |
 | 电压 / 电流 / 功率 / 风扇 | hwmon 导出时可用 | 当前未接入 | 当前未接入 |
 | 请求结束 / 暂停 / 恢复 | 支持，受权限限制 | 当前不支持 | 支持，受权限限制 |

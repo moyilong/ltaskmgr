@@ -6,6 +6,7 @@ fn run(command: &mut Command) {
 }
 fn main() {
     println!("cargo:rerun-if-changed=src/smart/macos_bridge.c");
+    println!("cargo:rerun-if-changed=src/smart/macos_nvme_compat.h");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }

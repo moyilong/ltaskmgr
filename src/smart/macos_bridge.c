@@ -1,5 +1,5 @@
-/* Use SDK-declared COM interfaces; never guess a private vtable or user-client
- * selector. */
+/* Use SDK interfaces, with a verified NVMe compatibility declaration when
+ * the SDK does not ship the NVMe SMART header. */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/IOKitLib.h>
@@ -11,10 +11,7 @@
 #include <IOKit/storage/ata/ATASMARTLib.h>
 #define HAVE_ATA_SMART 1
 #endif
-#if __has_include(<IOKit/storage/nvme/NVMeSMARTLib.h>)
-#include <IOKit/storage/nvme/NVMeSMARTLib.h>
-#define HAVE_NVME_SMART 1
-#endif
+#include "macos_nvme_compat.h"
 
 typedef struct {
   char path[128], model[256], serial[128], firmware[64];
@@ -131,7 +128,6 @@ static int read_ata(io_service_t service, SmartRecord *record) {
 }
 
 static int read_nvme(io_service_t service, SmartRecord *record) {
-#ifdef HAVE_NVME_SMART
   IOCFPlugInInterface **plugin = NULL;
   IONVMeSMARTInterface **smart = NULL;
   SInt32 score = 0;
@@ -158,6 +154,12 @@ static int read_nvme(io_service_t service, SmartRecord *record) {
   }
   record->error[0] = 0;
   record->kind = 2;
+  if (!(*smart)->SMARTReadData) {
+    snprintf(record->error, sizeof(record->error),
+             "IOKit NVMe interface has no SMARTReadData method");
+    (*smart)->Release(smart);
+    return 1;
+  }
   _Alignas(8) uint8_t data[512] = {0};
   result = (*smart)->SMARTReadData(smart, (void *)data);
   if (result == kIOReturnSuccess) {
@@ -168,12 +170,6 @@ static int read_nvme(io_service_t service, SmartRecord *record) {
              "IOKit NVMe SMART read failed (0x%08x)", (unsigned)result);
   (*smart)->Release(smart);
   return 1;
-#else
-  (void)service;
-  snprintf(record->error, sizeof(record->error),
-           "NVMe SMART backend unavailable: build SDK lacks NVMeSMARTLib.h");
-  return 0;
-#endif
 }
 
 /* Query every plausible ancestor: a namespace/block device may not itself

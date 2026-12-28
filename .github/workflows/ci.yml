@@ -63,6 +63,12 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror tests/native_smart_abi.c -o target/native-smart-abi
           target/native-smart-abi
+      - name: Check macOS NVMe compatibility declarations
+        if: runner.os == 'macOS'
+        run: >-
+          xcrun clang -std=c11 -Wall -Wextra -Werror
+          -Wno-deprecated-declarations -DLTASKMGR_FORCE_NVME_COMPAT
+          -fsyntax-only src/smart/macos_bridge.c
       - run: cargo build --locked --release
       - name: Test C ABI (Unix)
         if: runner.os != 'Windows'
