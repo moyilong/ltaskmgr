@@ -69,7 +69,7 @@ impl Action {
             Self::RemoveApp(i) => format!("仅卸载当前 Windows 用户的 {}；应用数据可能丢失，可从 Microsoft Store 重新安装。不处理其他用户、系统预配包或 Win32 安装版。", APPS.get(i).map_or("未知应用", |a| a.1)),
         }
     }
-    #[cfg(any(windows, test))]
+    #[allow(dead_code)]
     fn requires_admin(self) -> bool {
         matches!(
             self,
