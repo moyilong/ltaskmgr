@@ -1,16 +1,17 @@
 use crate::{
     gpu_temperature, hardware,
-    model::{Disk, Gpu, Identity, Process, Sensor, Snapshot, rate},
+    model::{Gpu, Identity, Process, Sensor, Snapshot, rate},
 };
 use std::{
-    collections::HashMap,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
-use sysinfo::{Components, Disks, Gpus, Networks, Signal, System, Users};
+use sysinfo::{Components, Gpus, Networks, Signal, System, Users};
 #[cfg(any(not(windows), test))]
 use sysinfo::{Pid, ProcessesToUpdate};
+#[cfg(not(target_os = "linux"))]
+use {crate::model::Disk, sysinfo::Disks};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
@@ -44,13 +45,15 @@ impl Action {
 
 pub struct Collector {
     system: System,
+    #[cfg(not(target_os = "linux"))]
     disks: Option<Disks>,
+    #[cfg(target_os = "linux")]
+    disks: crate::linux_disks::Collector,
     networks: Option<Networks>,
     gpus: Option<Gpus>,
     components: Option<Components>,
     users: Option<Users>,
     previous: Instant,
-    disk_busy: HashMap<String, u64>,
     notes: Vec<String>,
     smart: crate::smart::Monitor,
 }
@@ -66,7 +69,10 @@ impl Collector {
         ) -> Option<T> {
             value.map_err(|e| notes.push(format!("{name}: {e}"))).ok()
         }
+        #[cfg(not(target_os = "linux"))]
         let disks = optional(Disks::new_with_refreshed_list(), "磁盘", &mut notes);
+        #[cfg(target_os = "linux")]
+        let disks = crate::linux_disks::Collector::new();
         let networks = optional(Networks::new_with_refreshed_list(), "网络", &mut notes);
         let gpus = optional(Gpus::new_with_refreshed_list(), "GPU", &mut notes);
         let components = optional(
@@ -83,7 +89,6 @@ impl Collector {
             components,
             users,
             previous: Instant::now(),
-            disk_busy: hardware::disk_busy_counters(),
             notes,
             smart: crate::smart::Monitor::new(),
         })
@@ -91,6 +96,7 @@ impl Collector {
 
     pub fn sample(&mut self) -> Snapshot {
         self.system.refresh_all();
+        #[cfg(not(target_os = "linux"))]
         if let Some(disks) = &mut self.disks {
             disks.refresh(true);
         }
@@ -135,7 +141,9 @@ impl Collector {
                 }
             })
             .collect();
-        let busy_now = hardware::disk_busy_counters();
+        #[cfg(target_os = "linux")]
+        let disks = self.disks.sample();
+        #[cfg(not(target_os = "linux"))]
         let disks = self
             .disks
             .as_ref()
@@ -144,32 +152,21 @@ impl Collector {
                     .iter()
                     .map(|d| {
                         let name = d.name().to_string_lossy().into_owned();
-                        let device = std::path::Path::new(&name)
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy();
-                        let busy = busy_now
-                            .get(device.as_ref())
-                            .zip(self.disk_busy.get(device.as_ref()))
-                            .map(|(&now, &before)| {
-                                (rate(now, before, elapsed) / 10.0).clamp(0.0, 100.0)
-                            });
                         let io = d.usage();
                         Disk {
                             id: format!("{name}:{}", d.mount_point().display()),
                             name,
                             mount: d.mount_point().to_string_lossy().into_owned(),
-                            total: d.total_space(),
-                            free: d.available_space(),
+                            capacity: None,
+                            filesystem: Some((d.total_space(), d.available_space())),
                             read: Some(rate(io.read_bytes, 0, elapsed)),
                             write: Some(rate(io.written_bytes, 0, elapsed)),
-                            busy,
+                            busy: None,
                         }
                     })
                     .collect()
             })
             .unwrap_or_default();
-        self.disk_busy = busy_now;
         let (recv, sent) = self
             .networks
             .as_ref()

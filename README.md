@@ -12,6 +12,8 @@ Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和
 
 资源页按 CPU（含核心明细）、内存（含交换空间）、网络、GPU、磁盘、SMART 和传感器分框显示。曲线采用 Braille 字符的 2×4 点阵连接真实采样点，在终端列之间做线性插值；暂停、缺失读数和长时间中断保持断线，启动前的历史区域保持空白。
 
+网络曲线左侧标注 **RX · 接收**，右侧标注 **TX · 发送**。Linux 磁盘按真实块设备的主、次设备号区分，包含整盘、分区和 device-mapper 设备；同一设备的多个挂载点、bind mount 和设备别名合并展示，I/O 只读取一次。未挂载设备仍显示设备容量与 I/O；文件系统容量和剩余空间单独展示，不把未挂载设备视为全部空闲。挂载点变化不重置设备曲线，设备重新插入或计数器重置时不产生速率尖峰。
+
 ## 构建与启动
 
 安装 Rust **1.95 或更新版本**及对应平台的本地编译工具，然后在项目目录运行：
@@ -123,7 +125,8 @@ src/main.rs       启动参数和事件循环
 src/terminal.rs   Windows Console / Unix termios 与终端恢复
 src/ui.rs         两个 Tab、键盘操作、图表和布局
 src/collector.rs  跨平台采集线程与进程操作
-src/hardware.rs   Linux hwmon / diskstats
+src/hardware.rs   Linux hwmon
+src/linux_disks.rs  Linux 块设备、挂载信息和磁盘 I/O
 src/gpu_temperature.rs  Windows GPU 温度
 src/smart.rs      SATA / NVMe SMART 扫描、解析与后台缓存
 src/model.rs      快照、速率与 60 秒历史

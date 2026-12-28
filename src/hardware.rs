@@ -1,5 +1,5 @@
 use crate::model::Sensor;
-use std::{collections::HashMap, fs, path::Path};
+use std::{fs, path::Path};
 
 fn number(path: &Path) -> Option<f64> {
     let number = fs::read_to_string(path).ok()?.trim().parse::<f64>().ok()?;
@@ -68,34 +68,9 @@ pub fn hwmon(root: &Path) -> Vec<Sensor> {
     sensors
 }
 
-pub fn parse_diskstats(text: &str) -> HashMap<String, u64> {
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            Some((fields.get(2)?.to_string(), fields.get(12)?.parse().ok()?))
-        })
-        .collect()
-}
-
-pub fn disk_busy_counters() -> HashMap<String, u64> {
-    if cfg!(target_os = "linux") {
-        fs::read_to_string("/proc/diskstats")
-            .map(|s| parse_diskstats(&s))
-            .unwrap_or_default()
-    } else {
-        HashMap::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn diskstats_field_and_invalid_lines() {
-        let counters = parse_diskstats("8 0 sda 1 2 3 4 5 6 7 8 9 123 456\ninvalid\n");
-        assert_eq!(counters.get("sda"), Some(&123));
-        assert_eq!(counters.len(), 1);
-    }
     #[test]
     fn hwmon_units_and_missing_values() {
         let root = std::env::temp_dir().join(format!("ltaskmgr-test-{}", std::process::id()));

@@ -534,7 +534,7 @@ impl App {
         sections.push((rows.len(), "网络"));
         rows.push(line(
             format!(
-                "网络  ↓ {}   ↑ {}  (所有接口合计)",
+                "RX 接收 ↓ {}   TX 发送 ↑ {}  (所有接口合计)",
                 speed(data.recv),
                 speed(data.sent)
             ),
@@ -548,6 +548,10 @@ impl App {
             .flatten()
             .copied()
             .fold(1024.0f64, f64::max);
+        rows.push(line(
+            format!("{} │ {}", fit("RX · 接收", half), fit("TX · 发送", half)),
+            Style::Header,
+        ));
         for (rx, tx) in chart(&rx, maximum, 3)
             .into_iter()
             .zip(chart(&tx, maximum, 3))
@@ -604,23 +608,41 @@ impl App {
         anchors.push(('d', rows.len()));
         sections.push((rows.len(), "磁盘 · 容量与 I/O"));
         if data.disks.is_empty() {
-            rows.push(line("未发现可读取的磁盘分区", Style::Muted));
+            rows.push(line("未发现可读取的磁盘设备", Style::Muted));
         }
         for disk in &data.disks {
             rows.push(line(
-                format!("{} → {}", disk.name, disk.mount),
+                format!(
+                    "{} → {}",
+                    disk.name,
+                    if disk.mount.is_empty() {
+                        "未挂载"
+                    } else {
+                        &disk.mount
+                    }
+                ),
                 Style::Purple,
             ));
-            let used = percent(disk.total.saturating_sub(disk.free), disk.total);
-            rows.push(line(
-                format!(
-                    "已用 {used:.1}% {}  可用 {} / {}",
-                    bar(used, 24),
-                    bytes(disk.free as f64),
-                    bytes(disk.total as f64)
-                ),
-                Style::Normal,
-            ));
+            if let Some(capacity) = disk.capacity {
+                rows.push(line(
+                    format!("设备容量 {}", bytes(capacity as f64)),
+                    Style::Normal,
+                ));
+            }
+            if let Some((total, free)) = disk.filesystem {
+                let used = percent(total.saturating_sub(free), total);
+                rows.push(line(
+                    format!(
+                        "文件系统已用 {used:.1}% {}  可用 {} / {}",
+                        bar(used, 24),
+                        bytes(free as f64),
+                        bytes(total as f64)
+                    ),
+                    Style::Normal,
+                ));
+            } else if !disk.mount.is_empty() {
+                rows.push(line("文件系统容量 N/A", Style::Muted));
+            }
             rows.push(line(
                 format!(
                     "读 {}  写 {}   {}",

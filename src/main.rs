@@ -1,6 +1,8 @@
 mod collector;
 mod gpu_temperature;
 mod hardware;
+#[cfg(any(target_os = "linux", test))]
+mod linux_disks;
 mod model;
 mod smart;
 mod terminal;
