@@ -115,12 +115,13 @@ fn instruction_sets() -> Vec<(String, bool)> {
     {
         macro_rules! detect {
             ($($feature:tt),+ $(,)?) => {$(
-                features.push(($feature.to_uppercase(), std::arch::is_aarch64_feature_detected!($feature)));
+                let name = if $feature == "sha3" { "SHA3 / SHA512".into() } else { $feature.to_uppercase() };
+                features.push((name, std::arch::is_aarch64_feature_detected!($feature)));
             )+};
         }
         detect!(
-            "neon", "aes", "pmull", "sha2", "sha3", "sha512", "crc", "atomics", "fp16", "fhm",
-            "dotprod", "rdm", "sve", "sve2", "i8mm", "bf16", "rand", "bti"
+            "neon", "aes", "pmull", "sha2", "sha3", "crc", "lse", "fp16", "fhm", "dotprod", "rdm",
+            "sve", "sve2", "i8mm", "bf16", "rand", "bti"
         );
     }
     #[cfg(all(
