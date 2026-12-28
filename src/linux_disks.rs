@@ -144,6 +144,13 @@ mod live {
                     return None;
                 }
                 let capacity = number(&sys.join("size")).and_then(|n| n.checked_mul(512));
+                if capacity == Some(0)
+                    && c.name.strip_prefix("loop").is_some_and(|index| {
+                        !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+                    })
+                {
+                    return None;
+                }
                 let sequence = number(&sys.join("diskseq")).or_else(|| {
                     fs::canonicalize(&sys)
                         .ok()
