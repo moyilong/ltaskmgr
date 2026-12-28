@@ -62,8 +62,9 @@ fn nvme(path: &str, sys: &Path) -> Device {
         };
         // SAFETY: this is the kernel's NVME_IOCTL_ADMIN_CMD layout. The live output
         // buffer is 512 bytes. Get Log Page retains asynchronous events (RAE=1).
-        let result =
-            unsafe { libc::ioctl(file.as_raw_fd(), 0xc048_4e41 as libc::c_ulong, &mut command) };
+        // glibc uses unsigned long for request; musl uses int. Cast the u32
+        // request to libc's inferred ABI type, preserving its high bit on musl.
+        let result = unsafe { libc::ioctl(file.as_raw_fd(), 0xc048_4e41u32 as _, &mut command) };
         if result < 0 {
             return Err(format!(
                 "NVMe 健康日志读取失败：{}",
@@ -144,7 +145,7 @@ fn ata_command(file: &File, command: AtaCommand) -> Result<([u8; 512], Option<bo
     };
     // SAFETY: SG_IO references live bounded buffers. AtaCommand only generates
     // IDENTIFY, SMART READ DATA/THRESHOLDS and SMART RETURN STATUS commands.
-    if unsafe { libc::ioctl(file.as_raw_fd(), 0x2285 as libc::c_ulong, &mut io) } < 0 {
+    if unsafe { libc::ioctl(file.as_raw_fd(), 0x2285u32 as _, &mut io) } < 0 {
         return Err(format!("ATA 直通失败：{}", std::io::Error::last_os_error()));
     }
     if io.host_status != 0 {

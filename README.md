@@ -69,6 +69,8 @@ ltaskmgr --help
 
 同一次构建会生成 `ltaskmgr_monitor` 动态库，提供 C ABI：创建采集器、获取监控 JSON、释放字符串、销毁采集器。Windows 输出 DLL 和 MSVC 导入库，Linux/macOS 分别输出 `.so` / `.dylib`。详见 [JSONL 与 C 接口文档](docs/json-api.md)、[C 头文件](include/ltaskmgr.h)和[调用示例](examples/monitor.c)。CLI 和动态库使用相同的 JSON schema，涵盖全部采集类别。
 
+Linux musl 目标默认静态链接，构建时可能提示 `dropping unsupported crate type cdylib`：这表示跳过动态库，不影响控制台程序生成。需要 `.so` 时应使用动态链接配置；发布包中的 Linux `.so` 使用 GNU/glibc。
+
 ## Tag 发布
 
 提交并推送发布工作流后，创建与 Cargo.toml 中 version 完全一致、带 v 前缀的 tag 即可发布。例如当前版本为 0.2.0：
