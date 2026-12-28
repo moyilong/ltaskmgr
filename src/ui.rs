@@ -623,15 +623,11 @@ impl App {
         }
         for disk in &data.disks {
             rows.push(line(
-                format!(
-                    "{} → {}",
-                    disk.name,
-                    if disk.mount.is_empty() {
-                        "未挂载"
-                    } else {
-                        &disk.mount
-                    }
-                ),
+                if disk.mount.is_empty() {
+                    disk.name.clone()
+                } else {
+                    format!("{} → {}", disk.name, disk.mount)
+                },
                 Style::Purple,
             ));
             if let Some(capacity) = disk.capacity {
