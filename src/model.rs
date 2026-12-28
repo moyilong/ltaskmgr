@@ -38,6 +38,8 @@ pub struct Gpu {
     pub used: Option<u64>,
     pub total: Option<u64>,
     pub temperature: Option<f64>,
+    pub default_adapter: Option<bool>,
+    pub discrete: Option<bool>,
 }
 
 #[derive(Clone, Debug)]

@@ -582,6 +582,22 @@ impl App {
         }
         for gpu in &data.gpus {
             rows.push(line(format!("{}  [{}]", gpu.name, gpu.id), Style::Purple));
+            if gpu.default_adapter == Some(true) || gpu.discrete.is_some() {
+                rows.push(line(
+                    format!(
+                        "{}{}",
+                        if gpu.default_adapter == Some(true) {
+                            "默认 GPU  "
+                        } else {
+                            ""
+                        },
+                        gpu.discrete
+                            .map(|d| if d { "独立 GPU" } else { "集成 GPU" })
+                            .unwrap_or("")
+                    ),
+                    Style::Normal,
+                ));
+            }
             rows.push(line(
                 format!(
                     "温度 {}",

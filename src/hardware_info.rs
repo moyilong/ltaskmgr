@@ -124,7 +124,7 @@ fn instruction_sets() -> Vec<String> {
         }
         detect!(
             "neon", "aes", "pmull", "sha2", "sha3", "sha512", "crc", "atomics", "fp16", "fhm",
-            "dotprod", "rdm", "sve", "sve2", "i8mm", "bf16", "rng", "bti"
+            "dotprod", "rdm", "sve", "sve2", "i8mm", "bf16", "rand", "bti"
         );
     }
     #[cfg(all(
@@ -428,5 +428,81 @@ mod macos_memory {
             CFRelease(property);
             modules
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn module(configured: u16, extended: u32) -> Vec<u8> {
+        let mut body = vec![0; 0x5c];
+        body[0] = 17;
+        body[1] = 0x5c;
+        body[0x0c..0x0e].copy_from_slice(&8192u16.to_le_bytes());
+        body[0x10] = 1;
+        body[0x15..0x17].copy_from_slice(&3200u16.to_le_bytes());
+        body[0x20..0x22].copy_from_slice(&configured.to_le_bytes());
+        body[0x58..0x5c].copy_from_slice(&extended.to_le_bytes());
+        body.extend_from_slice(b"DIMM_A1\0\0");
+        body
+    }
+
+    #[test]
+    fn smbios_prefers_configured_rate_and_handles_extended_rates() {
+        let dimms = smbios_memory(&module(2666, 0));
+        assert_eq!(dimms[0].name, "DIMM_A1");
+        assert_eq!(dimms[0].speed, "2666 MT/s");
+        assert!(dimms[0].configured);
+        let dimms = smbios_memory(&module(0, 0));
+        assert_eq!(dimms[0].speed, "3200 MT/s");
+        assert!(!dimms[0].configured);
+        assert_eq!(smbios_memory(&module(0xffff, 70000))[0].speed, "70000 MT/s");
+        let mut empty = module(2666, 0);
+        empty[0x0c..0x0e].fill(0);
+        assert!(smbios_memory(&empty).is_empty());
+    }
+
+    #[test]
+    fn truncated_smbios_never_reads_outside_the_structure() {
+        let valid = module(2666, 0);
+        for end in 0..valid.len() {
+            assert!(smbios_memory(&valid[..end]).is_empty());
+        }
+        assert!(smbios_memory(&[17, 1, 0, 0, 0, 0]).is_empty());
+        let mut short = vec![0; 0x15];
+        short[0] = 17;
+        short[1] = 0x15;
+        short[0x0c] = 1;
+        short.extend_from_slice(&[0, 0]);
+        assert!(smbios_memory(&short).is_empty());
+    }
+
+    #[test]
+    fn unavailable_mitigation_flags_are_not_reported_as_safe() {
+        assert!(
+            windows_vulnerabilities(None, None)
+                .iter()
+                .all(|(_, status)| status == "未知")
+        );
+        assert_eq!(windows_vulnerabilities(Some(0), Some(0))[2].1, "未知");
+        assert_eq!(
+            windows_vulnerabilities(Some(1 << 5), None)[2].1,
+            "Not affected"
+        );
+        assert!(
+            windows_vulnerabilities(Some((1 << 5) | (1 << 4)), None)[2]
+                .1
+                .starts_with("Vulnerable")
+        );
+        assert!(
+            windows_vulnerabilities(Some(1), Some(1))[2]
+                .1
+                .starts_with("Mitigation")
+        );
+        assert!(
+            windows_vulnerabilities(None, Some(1 << 14))[1]
+                .1
+                .starts_with("Mitigation")
+        );
     }
 }

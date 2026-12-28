@@ -4,6 +4,16 @@ on:
   pull_request:
 
 jobs:
+  linux-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+          components: clippy
+      - run: cargo clippy --locked --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
+
   check:
     strategy:
       fail-fast: false

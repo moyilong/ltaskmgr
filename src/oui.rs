@@ -52,6 +52,9 @@ impl Database {
             .split_once('/')
             .map_or((prefix, None), |(p, n)| (p, n.parse::<u32>().ok()));
         let hex: String = prefix.chars().filter(|c| !matches!(c, ':' | '-')).collect();
+        if !(6..=12).contains(&hex.len()) {
+            return;
+        }
         let bits = specified.unwrap_or(hex.len() as u32 * 4);
         if !matches!(bits, 24 | 28 | 36) || hex.len() * 4 < bits as usize || name.trim().is_empty()
         {

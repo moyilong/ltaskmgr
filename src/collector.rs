@@ -58,6 +58,8 @@ pub struct Collector {
     smart: crate::smart::Monitor,
     hardware: crate::hardware_info::Probe,
     oui: crate::oui::Database,
+    #[cfg(target_os = "linux")]
+    gpu_bus: crate::gpu_dbus::Monitor,
 }
 
 impl Collector {
@@ -96,6 +98,8 @@ impl Collector {
             smart: crate::smart::Monitor::new(),
             hardware,
             oui: crate::oui::Database::new(),
+            #[cfg(target_os = "linux")]
+            gpu_bus: crate::gpu_dbus::Monitor::new(),
         })
     }
 
@@ -200,7 +204,7 @@ impl Collector {
             .unwrap_or_default();
         networks.sort_by(|a, b| a.name.cmp(&b.name));
         let temperatures = gpu_temperature::read();
-        let gpus: Vec<Gpu> = self
+        let mut gpus: Vec<Gpu> = self
             .gpus
             .as_ref()
             .map(|gpus| {
@@ -215,10 +219,13 @@ impl Collector {
                         used: g.used_memory(),
                         total: g.total_memory(),
                         temperature: temperatures.get(&g.pci().to_string()).copied(),
+                        default_adapter: None,
+                        discrete: None,
                     })
                     .collect()
             })
             .unwrap_or_default();
+        self.merge_bus_gpus(&mut gpus);
         let mut sensors = if cfg!(target_os = "linux") {
             hardware::hwmon(std::path::Path::new("/sys/class/hwmon"))
         } else {
@@ -277,6 +284,41 @@ impl Collector {
 }
 
 impl Collector {
+    fn merge_bus_gpus(&self, gpus: &mut Vec<Gpu>) {
+        #[cfg(target_os = "linux")]
+        let had_native = !gpus.is_empty();
+        #[cfg(target_os = "linux")]
+        for adapter in self.gpu_bus.adapters() {
+            let existing = gpus.iter_mut().find(|gpu| {
+                adapter
+                    .pci
+                    .as_ref()
+                    .is_some_and(|pci| pci.eq_ignore_ascii_case(&gpu.id))
+                    || (!gpu.name.is_empty()
+                        && adapter
+                            .name
+                            .to_lowercase()
+                            .contains(&gpu.name.to_lowercase()))
+            });
+            if let Some(gpu) = existing {
+                gpu.default_adapter = adapter.default;
+                gpu.discrete = adapter.discrete;
+            } else if !had_native || adapter.pci.is_some() {
+                gpus.push(Gpu {
+                    id: adapter
+                        .pci
+                        .unwrap_or_else(|| format!("dbus:{}", adapter.name)),
+                    name: adapter.name,
+                    default_adapter: adapter.default,
+                    discrete: adapter.discrete,
+                    ..Gpu::default()
+                });
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = gpus;
+    }
+
     pub fn wait_for_smart(&self, timeout: Duration) {
         self.smart.wait(timeout);
     }

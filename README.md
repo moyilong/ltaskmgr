@@ -2,19 +2,28 @@
 
 Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和 macOS，不依赖 Python、Qt 或图形桌面。使用原生终端输入、ANSI 彩色界面和 Unicode 图表；可在本地终端或 SSH 会话中运行。
 
-界面包含五个 Tab：
+界面包含六个 Tab：
 
 - **进程管理**：名称 / PID / 用户 / 命令行搜索，CPU / 内存 / 名称 / PID 排序，结束、强制结束、暂停与恢复进程。操作前确认并重新校验 PID 和启动时间。
-- **系统资源**：CPU 和内存 60 秒曲线、每个逻辑核心进度条、GPU 使用率、显存与温度。
+- **系统资源**：CPU 和内存 60 秒曲线、每个逻辑核心进度条、内存速度（系统提供时）、GPU 使用率、显存与温度。
 - **传感器**：温度 / 电压 / 电流 / 功率 / 风扇读数，以及上限进度条和超限提示。支持独立滚动，切换页面保留各页位置。
-- **网卡**：按接口分别显示 RX/TX 速率和收发曲线。
+- **网卡**：按接口分别显示 MAC、IPv4/IPv6、OUI 厂商、连接速率和 RX/TX 收发曲线。
 - **硬盘**：磁盘容量与空闲空间、读写曲线，以及按物理磁盘展示的 SATA SMART 属性表和 NVMe 健康日志，包括温度、通电时间、累计读写量、寿命用量、备用空间、介质错误、错误日志与原始属性。
+- **CPU 信息**：型号、厂商、架构、物理/逻辑核心数、系统报告的逐核心频率、可用指令集，以及 Spectre / Meltdown 等漏洞的系统缓解状态。
 
 采样在后台线程执行；界面可独立响应输入。资源页支持滚动，不限制磁盘、GPU 或传感器数量。无权限或驱动未提供的数据会显示 `N/A` 或说明，不生成模拟读数。
 
 系统资源页按 CPU（含核心明细）、内存（含交换空间）和 GPU 分框显示；传感器、网卡、硬盘各有独立 Tab，SMART 位于硬盘页。各页独立保留滚动位置。曲线采用 Braille 字符的 2×4 点阵连接真实采样点，在终端列之间做线性插值；暂停、缺失读数和长时间中断保持断线，启动前的历史区域保持空白。
 
 网络按网卡名称分别显示，每张网卡都有独立速率和 60 秒历史曲线；左侧标注 **RX · 接收**，右侧标注 **TX · 发送**，纵轴按该网卡的数据自动缩放。接口顺序变化不影响曲线归属，接口移除后清除对应历史。
+
+连接速率使用 bit/s、Mbit/s、Gbit/s，与实际吞吐量的 B/s 分开显示。厂商按 MAC OUI 查询，本地管理或随机 MAC 不推断硬件厂商。内置少量常见 OUI，自动读取系统 IEEE/manuf 数据库；也可将 oui.csv、oui.txt 或 manuf 放在程序旁，或用环境变量 LTASKMGR_OUI_DB 指定本地数据库。支持 IEEE MA-L / MA-M / MA-S 最长前缀匹配；无匹配时显示未知，不发送 MAC 到在线查询服务。
+
+内存速度通过 Windows 固件表、Linux SMBIOS 表或 macOS IOKit 获取，不调用 dmidecode、WMI 命令或 system_profiler。SMBIOS 优先显示配置速度（MT/s），其次显示标称速度；读不到则不显示速度行。Linux 固件表可能需要适当读取权限。
+
+CPU 信息使用现有系统采集和 Rust 原生指令检测，不增加依赖包或外部命令。Linux 漏洞状态直接读取内核 vulnerabilities 目录，包含 Spectre、Meltdown 及该内核公开的其他条目。Windows 使用原生系统查询读取 Spectre v2 / Meltdown 缓解状态；未提供的项目（包括 macOS 未接入的状态）显示未知，不通过型号猜测安全性。显示缓解状态不等同于安全审计。
+
+Linux GPU 后台尝试通过系统 D-Bus 查询 switcheroo-control，读取 GPU 列表、默认 GPU 和服务提供的属性，通过 PCI 地址匹配设备。动态使用系统现有的 libsystemd，不需要 D-Bus Rust 包或命令行工具；服务/库缺失时继续使用原有采集。switcheroo-control 通常不提供使用率和温度，这些指标仍从原有系统接口读取。
 
 Linux 磁盘按真实块设备的主、次设备号区分，包含整盘、分区和 device-mapper 设备；同一设备的多个挂载点、bind mount 和设备别名合并展示，I/O 只读取一次。未挂载设备仍显示设备容量与 I/O；文件系统容量和剩余空间单独展示，不把未挂载设备视为全部空闲。挂载点变化不重置设备曲线，设备重新插入或计数器重置时不产生速率尖峰。
 
@@ -53,7 +62,7 @@ ltaskmgr --help
 
 | 场景 | 按键 | 功能 |
 | --- | --- | --- |
-| 全局 | `Tab` / `1`–`5` | 循环切换 / 打开进程、系统资源、传感器、网卡、硬盘 Tab |
+| 全局 | `Tab` / `1`–`6` | 循环切换 / 打开进程、系统资源、传感器、网卡、硬盘、CPU 信息 Tab |
 | 全局 | `Space` | 暂停 / 恢复采样显示 |
 | 全局 | `+` / `-` | 加快 / 减慢刷新 |
 | 全局 | `?` | 帮助；任意键返回 |
@@ -127,11 +136,14 @@ cargo test --locked
 ```text
 src/main.rs       启动参数和事件循环
 src/terminal.rs   Windows Console / Unix termios 与终端恢复
-src/ui.rs         五个 Tab、键盘操作、图表和布局
+src/ui.rs         六个 Tab、键盘操作、图表和布局
 src/collector.rs  跨平台采集线程与进程操作
 src/hardware.rs   Linux hwmon
+src/hardware_info.rs  内存速度、CPU 信息和漏洞缓解状态
+src/oui.rs        离线 OUI 数据库与最长前缀匹配
 src/linux_disks.rs  Linux 块设备、挂载信息和磁盘 I/O
 src/gpu_temperature.rs  Windows GPU 温度
+src/gpu_dbus.rs   Linux D-Bus GPU 属性与后台缓存
 src/smart.rs      SATA / NVMe SMART 扫描、解析与后台缓存
 src/model.rs      快照、速率与 60 秒历史
 tests/cli.rs      可执行程序冒烟测试
