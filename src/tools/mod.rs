@@ -403,12 +403,19 @@ impl Tools {
             match self.page {
                 None => {
                     rows.push(line("可用工具", Style::Header));
+                    let name_width = self
+                        .entries
+                        .iter()
+                        .map(|entry| entry.title.width())
+                        .max()
+                        .unwrap_or(0);
                     for (index, entry) in self.entries.iter().enumerate() {
                         rows.push(line(
                             format!(
-                                "{} {}",
+                                "{} {}  {}",
                                 if index == self.selected { "›" } else { " " },
-                                entry.title
+                                fit(entry.title, name_width),
+                                entry.description
                             ),
                             if index == self.selected {
                                 Style::Selected
@@ -416,7 +423,6 @@ impl Tools {
                                 Style::Normal
                             },
                         ));
-                        rows.push(line(format!("  {}", entry.description), Style::Muted));
                     }
                 }
                 Some(Kind::Smb) => {
@@ -519,7 +525,7 @@ impl Tools {
             }
         }
         if self.page.is_none() && height > 0 {
-            let selected_row = 1 + self.selected * 2;
+            let selected_row = 1 + self.selected;
             if selected_row < self.scroll {
                 self.scroll = selected_row;
             }

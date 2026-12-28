@@ -57,6 +57,9 @@ fn parse_status(input: &str) -> Result<Report, String> {
             indents.clear();
             config = false;
             errors = false;
+            if pools > 0 {
+                report.push("", Tone::Normal);
+            }
             pools += 1;
             report.push(format!("ZFS 池 · {}", name.trim()), Tone::Heading);
         } else if text == "config:" {
