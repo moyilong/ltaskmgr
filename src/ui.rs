@@ -1192,7 +1192,13 @@ impl App {
             if network.ips.is_empty() {
                 rows.push(line("IP N/A", Style::Muted));
             } else {
-                for ip in &network.ips {
+                // for ip in &network.ips {
+                //     rows.push(line(format!("IP {ip}"), Style::Normal));
+                // }
+                let mut ips: Vec<_> = network.ips.iter().collect();
+                ips.sort();
+
+                for ip in ips {
                     rows.push(line(format!("IP {ip}"), Style::Normal));
                 }
             }
