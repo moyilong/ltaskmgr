@@ -20,7 +20,7 @@ fn run() -> Result<(), String> {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot | --jsonl [--count N]]\n\nTab / 1–8 切换进程、系统资源、传感器、网卡、硬盘、系统信息、总线和工具页面，? 查看快捷键，q 退出。\n工具：本机 SMB、ZFS、Btrfs、MD RAID（缺少依赖时隐藏），以及 NTP 查询与确认校时、WOL 网络唤醒。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。\n--jsonl 持续输出 JSON Lines，每次采集一行；--count N 输出 N 次后退出。"
+                    "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot | --jsonl [--count N]]\n\nTab / 1–8 切换进程、系统资源、传感器、网卡、硬盘、系统信息、总线和工具页面，? 查看快捷键，q 退出。\n工具：本机 SMB、ZFS、Btrfs、MD RAID（缺少依赖时隐藏），以及 NTP 查询与确认校时、WOL 网络唤醒、TPM 信息。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。\n--jsonl 持续输出 JSON Lines，每次采集一行；--count N 输出 N 次后退出。"
                 );
                 return Ok(());
             }

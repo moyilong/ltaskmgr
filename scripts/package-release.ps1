@@ -169,7 +169,7 @@ $locale = [ordered]@{} + $common + [ordered]@{
     PackageLocale = 'en-US'; Publisher = 'moyilong'; PublisherUrl = "https://github.com/$owner"
     PackageName = 'LTaskMgr'; PackageUrl = $homepage; License = 'MIT'; LicenseUrl = "$homepage/blob/v$Version/LICENSE"
     ShortDescription = 'Terminal task and system resource manager'
-    Description = 'Console process and hardware monitor with SMB, NTP, Wake-on-LAN, ZFS, Btrfs and Linux MD RAID tools.'
+    Description = 'Console process and hardware monitor with SMB, NTP, Wake-on-LAN, TPM, ZFS, Btrfs and Linux MD RAID tools.'
     Tags = @('cli', 'monitor', 'process', 'system', 'task-manager')
     ReleaseNotesUrl = "$homepage/releases/tag/v$Version"
     ManifestType = 'defaultLocale'; ManifestVersion = $manifestVersion

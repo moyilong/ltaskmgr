@@ -2,6 +2,7 @@ mod command;
 mod ntp;
 mod smb;
 mod storage;
+mod tpm;
 mod wol;
 
 use crate::{
@@ -24,6 +25,7 @@ enum Kind {
     Smb,
     Ntp,
     Wol,
+    Tpm,
     Zfs,
     Btrfs,
     Mdadm,
@@ -43,6 +45,7 @@ enum ResultData {
     Ntp(ntp::Sample),
     Storage(storage::Report),
     Wol(String),
+    Tpm(tpm::Report),
 }
 struct Job {
     kind: Kind,
@@ -87,6 +90,7 @@ pub struct Tools {
     job: Option<Job>,
     started: Option<(Kind, Instant)>,
     wol: wol::Form,
+    tpm: Option<tpm::Report>,
 }
 
 impl Tools {
@@ -122,6 +126,11 @@ impl Tools {
             kind: Kind::Wol,
             title: "WOL 唤醒",
             description: "向目标 MAC 发送网络唤醒包，可指定广播地址与网卡",
+        });
+        entries.push(Entry {
+            kind: Kind::Tpm,
+            title: "TPM 信息",
+            description: "设备型号、厂商、TPM/固件版本与状态",
         });
         if zfs.is_some() {
             entries.push(Entry {
@@ -165,6 +174,7 @@ impl Tools {
             job: None,
             started: None,
             wol: wol::Form::new(),
+            tpm: None,
         }
     }
 
@@ -206,6 +216,7 @@ impl Tools {
                     .and_then(|backend| backend.read(&cancelled))
                     .map(ResultData::Storage),
                 Kind::Wol => Err("WOL 需要手动发送".into()),
+                Kind::Tpm => tpm::read(&cancelled).map(ResultData::Tpm),
             };
             let _ = sender.send(result);
         });
@@ -261,6 +272,7 @@ impl Tools {
                     Ok(ResultData::Smb(report)) => self.report = Some(report),
                     Ok(ResultData::Ntp(sample)) => self.sample = Some(sample),
                     Ok(ResultData::Wol(message)) => self.wol.finish(Ok(message)),
+                    Ok(ResultData::Tpm(report)) => self.tpm = Some(report),
                     Ok(ResultData::Storage(report)) => match kind {
                         Kind::Zfs => self.zfs_report = Some(report),
                         Kind::Btrfs => self.btrfs_report = Some(report),
@@ -284,6 +296,9 @@ impl Tools {
                         }
                         if kind == Kind::Mdadm {
                             self.mdadm_report = None;
+                        }
+                        if kind == Kind::Tpm {
+                            self.tpm = None;
                         }
                     }
                 }
@@ -427,7 +442,7 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind.auto_refresh() {
+                    if kind.auto_refresh() || kind == Kind::Tpm {
                         self.refresh(kind);
                     }
                 }
@@ -450,6 +465,7 @@ impl Tools {
                 "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出"
             }
             Some(Kind::Ntp) => "e编辑服务器 Enter/r查询 s设置时间 Esc返回工具 | q退出",
+            Some(Kind::Tpm) => "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
             Some(Kind::Wol) => self.wol.footer(),
         }
     }
@@ -546,6 +562,39 @@ impl Tools {
                             };
                             // Long paths and diagnostics remain accessible on narrow terminals.
                             wrapped_rows(&row.text, width, style, &mut rows);
+                        }
+                    }
+                }
+                Some(Kind::Tpm) => {
+                    rows.push(line("TPM 信息", Style::Header));
+                    if let Some(report) = &self.tpm {
+                        for (index, device) in report.devices.iter().enumerate() {
+                            if index > 0 {
+                                rows.push(line("", Style::Normal));
+                            }
+                            rows.push(line(&device.name, Style::Purple));
+                            for (label, value) in &device.fields {
+                                wrapped_rows(
+                                    &format!("{label}：{value}"),
+                                    width,
+                                    Style::Normal,
+                                    &mut rows,
+                                );
+                            }
+                            if !device.fields.iter().any(|(label, _)| {
+                                matches!(
+                                    label.as_str(),
+                                    "型号描述（SMBIOS）" | "厂商描述" | "设备描述"
+                                )
+                            }) {
+                                rows.push(line("型号描述：N/A", Style::Muted));
+                            }
+                            for note in &device.notes {
+                                wrapped_rows(note, width, Style::Warning, &mut rows);
+                            }
+                        }
+                        for note in &report.notes {
+                            wrapped_rows(note, width, Style::Muted, &mut rows);
                         }
                     }
                 }
@@ -724,6 +773,26 @@ fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
 mod tests {
     use super::*;
     #[test]
+    fn tpm_report_keeps_unknowns_and_does_not_poll_automatically() {
+        let mut tools = Tools::with_backends(None, None, None, None);
+        tools.page = Some(Kind::Tpm);
+        tools.started = Some((Kind::Tpm, Instant::now() - Duration::from_secs(60)));
+        tools.tpm = Some(tpm::Report {
+            devices: vec![tpm::Device {
+                name: "tpm0".into(),
+                fields: vec![("TPM 版本".into(), "2.0".into())],
+                notes: vec!["权限不足，固件版本未读取".into()],
+            }],
+            notes: Vec::new(),
+        });
+        tools.poll(true);
+        assert!(tools.job.is_none());
+        let rows = tools.rows(60, 30);
+        assert!(rows.iter().any(|r| r.text == "型号描述：N/A"));
+        assert!(rows.iter().any(|r| r.text.contains("权限不足")));
+        assert!(!rows.iter().any(|r| r.text.contains("健康")));
+    }
+    #[test]
     fn wol_form_dispatches_one_loopback_send_and_displays_result() {
         let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         receiver
@@ -789,7 +858,7 @@ mod tests {
             Some(storage::Backend::Btrfs(fake())),
             Some(storage::Backend::Mdadm(fake())),
         );
-        assert_eq!(tools.entries.len(), 5);
+        assert_eq!(tools.entries.len(), 6);
         tools.selected = tools
             .entries
             .iter()
@@ -816,7 +885,7 @@ mod tests {
     #[test]
     fn unavailable_optional_backend_is_not_listed_or_started() {
         let mut tools = Tools::with_backends(None, None, None, None);
-        assert_eq!(tools.entries.len(), 2);
+        assert_eq!(tools.entries.len(), 3);
         assert!(tools.entries.iter().all(|e| e.kind != Kind::Smb));
         tools.poll(true);
         assert!(tools.job.is_none());
