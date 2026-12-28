@@ -103,3 +103,4 @@ src/gpu_temperature.rs  Windows GPU 温度
 src/model.rs      快照、速率与 60 秒历史
 tests/cli.rs      可执行程序冒烟测试
 ```
+"# ltaskmgr" 
