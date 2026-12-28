@@ -50,6 +50,13 @@ pub struct Sensor {
 }
 
 #[derive(Clone, Debug)]
+pub struct Network {
+    pub name: String,
+    pub recv: Option<f64>,
+    pub sent: Option<f64>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Snapshot {
     pub at: Instant,
     pub cpu: f64,
@@ -58,8 +65,7 @@ pub struct Snapshot {
     pub memory_total: u64,
     pub swap_used: u64,
     pub swap_total: u64,
-    pub recv: Option<f64>,
-    pub sent: Option<f64>,
+    pub networks: Vec<Network>,
     pub processes: Vec<Process>,
     pub disks: Vec<Disk>,
     pub gpus: Vec<Gpu>,
@@ -139,9 +145,13 @@ impl History {
                 "memory".into(),
                 Some(percent(snapshot.memory_used, snapshot.memory_total)),
             ),
-            ("recv".into(), snapshot.recv),
-            ("sent".into(), snapshot.sent),
         ];
+        values.extend(snapshot.networks.iter().flat_map(|network| {
+            [
+                (format!("network:{}:recv", network.name), network.recv),
+                (format!("network:{}:sent", network.name), network.sent),
+            ]
+        }));
         values.extend(
             snapshot
                 .gpus
@@ -280,6 +290,73 @@ mod tests {
     }
 
     #[test]
+    fn network_history_tracks_interfaces_across_reordering_and_removal() {
+        let now = Instant::now();
+        let mut data = Snapshot {
+            at: now,
+            cpu: 0.0,
+            cores: Vec::new(),
+            memory_used: 0,
+            memory_total: 0,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![
+                Network {
+                    name: "eth0".into(),
+                    recv: Some(100.0),
+                    sent: Some(10.0),
+                },
+                Network {
+                    name: "wlan0".into(),
+                    recv: Some(9000.0),
+                    sent: Some(900.0),
+                },
+            ],
+            processes: Vec::new(),
+            disks: Vec::new(),
+            gpus: Vec::new(),
+            sensors: Vec::new(),
+            notes: Vec::new(),
+            smart: crate::smart::State::default(),
+        };
+        let mut history = History::default();
+        history.update(&data);
+        data.at += Duration::from_secs(1);
+        data.networks.reverse();
+        data.networks[0].recv = Some(8000.0);
+        data.networks[1].recv = Some(200.0);
+        history.update(&data);
+        let eth = history.buckets("network:eth0:recv", data.at, 61);
+        let wifi = history.buckets("network:wlan0:recv", data.at, 61);
+        assert_eq!(&eth[59..], &[Some(100.0), Some(200.0)]);
+        assert_eq!(&wifi[59..], &[Some(9000.0), Some(8000.0)]);
+        assert_eq!(
+            history.buckets("network:eth0:sent", data.at, 61)[60],
+            Some(10.0)
+        );
+        assert_eq!(
+            history.buckets("network:wlan0:sent", data.at, 61)[60],
+            Some(900.0)
+        );
+
+        data.at += Duration::from_secs(1);
+        let removed = data.networks.remove(0);
+        history.update(&data);
+        assert!(
+            history
+                .buckets("network:wlan0:recv", data.at, 61)
+                .iter()
+                .all(Option::is_none)
+        );
+        data.at += Duration::from_secs(1);
+        data.networks.push(removed);
+        history.update(&data);
+        let wifi = history.buckets("network:wlan0:recv", data.at, 61);
+        assert!(wifi[..60].iter().all(Option::is_none));
+        assert_eq!(wifi[60], Some(8000.0));
+    }
+
+    #[test]
     fn resuming_after_a_short_pause_does_not_connect_samples() {
         let now = Instant::now();
         let mut data = Snapshot {
@@ -290,8 +367,7 @@ mod tests {
             memory_total: 100,
             swap_used: 0,
             swap_total: 0,
-            recv: None,
-            sent: None,
+            networks: Vec::new(),
             processes: Vec::new(),
             disks: Vec::new(),
             gpus: Vec::new(),

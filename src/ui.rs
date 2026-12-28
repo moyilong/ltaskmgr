@@ -543,36 +543,47 @@ impl App {
         rows.push(line("", Style::Normal));
         anchors.push(('n', rows.len()));
         sections.push((rows.len(), "网络"));
-        rows.push(line(
-            format!(
-                "RX 接收 ↓ {}   TX 发送 ↑ {}  (所有接口合计)",
-                speed(data.recv),
-                speed(data.sent)
-            ),
-            Style::Header,
-        ));
-        let rx = self.history.buckets("recv", data.at, half);
-        let tx = self.history.buckets("sent", data.at, half);
-        let maximum = rx
-            .iter()
-            .chain(&tx)
-            .flatten()
-            .copied()
-            .fold(1024.0f64, f64::max);
-        rows.push(line(
-            format!("{} │ {}", fit("RX · 接收", half), fit("TX · 发送", half)),
-            Style::Header,
-        ));
-        for (rx, tx) in chart(&rx, maximum, 3)
-            .into_iter()
-            .zip(chart(&tx, maximum, 3))
-        {
-            rows.push(line(format!("{rx} │ {tx}"), Style::Accent));
+        if data.networks.is_empty() {
+            rows.push(line("暂无网卡数据", Style::Muted));
         }
-        rows.push(line(
-            format!("网络图纵轴自动缩放：0–{}/s", bytes(maximum)),
-            Style::Muted,
-        ));
+        for network in &data.networks {
+            rows.push(line(&network.name, Style::Purple));
+            rows.push(line(
+                format!(
+                    "RX 接收 ↓ {}   TX 发送 ↑ {}",
+                    speed(network.recv),
+                    speed(network.sent)
+                ),
+                Style::Header,
+            ));
+            let rx = self
+                .history
+                .buckets(&format!("network:{}:recv", network.name), data.at, half);
+            let tx = self
+                .history
+                .buckets(&format!("network:{}:sent", network.name), data.at, half);
+            let maximum = rx
+                .iter()
+                .chain(&tx)
+                .flatten()
+                .copied()
+                .fold(1024.0f64, f64::max);
+            rows.push(line(
+                format!("{} │ {}", fit("RX · 接收", half), fit("TX · 发送", half)),
+                Style::Header,
+            ));
+            for (rx, tx) in chart(&rx, maximum, 3)
+                .into_iter()
+                .zip(chart(&tx, maximum, 3))
+            {
+                rows.push(line(format!("{rx} │ {tx}"), Style::Accent));
+            }
+            rows.push(line(
+                format!("网络图纵轴自动缩放：0–{}/s", bytes(maximum)),
+                Style::Muted,
+            ));
+            rows.push(line("", Style::Normal));
+        }
         rows.push(line("", Style::Normal));
         anchors.push(('g', rows.len()));
         sections.push((rows.len(), "GPU · 图形处理器"));

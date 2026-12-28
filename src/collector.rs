@@ -1,6 +1,6 @@
 use crate::{
     gpu_temperature, hardware,
-    model::{Gpu, Identity, Process, Sensor, Snapshot, rate},
+    model::{Gpu, Identity, Network, Process, Sensor, Snapshot, rate},
 };
 use std::{
     sync::mpsc::{self, Receiver, Sender},
@@ -167,19 +167,20 @@ impl Collector {
                     .collect()
             })
             .unwrap_or_default();
-        let (recv, sent) = self
+        let mut networks: Vec<Network> = self
             .networks
             .as_ref()
             .map(|nets| {
-                let (recv, sent) = nets.iter().fold((0u64, 0u64), |(r, s), (_, n)| {
-                    (
-                        r.saturating_add(n.received()),
-                        s.saturating_add(n.transmitted()),
-                    )
-                });
-                (Some(rate(recv, 0, elapsed)), Some(rate(sent, 0, elapsed)))
+                nets.iter()
+                    .map(|(name, network)| Network {
+                        name: name.to_string_lossy().into_owned(),
+                        recv: Some(rate(network.received(), 0, elapsed)),
+                        sent: Some(rate(network.transmitted(), 0, elapsed)),
+                    })
+                    .collect()
             })
-            .unwrap_or((None, None));
+            .unwrap_or_default();
+        networks.sort_by(|a, b| a.name.cmp(&b.name));
         let temperatures = gpu_temperature::read();
         let gpus: Vec<Gpu> = self
             .gpus
@@ -244,8 +245,7 @@ impl Collector {
             memory_total: self.system.total_memory(),
             swap_used: self.system.used_swap(),
             swap_total: self.system.total_swap(),
-            recv,
-            sent,
+            networks,
             processes,
             disks,
             gpus,
