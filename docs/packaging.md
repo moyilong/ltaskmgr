@@ -7,7 +7,7 @@
 | Debian / Ubuntu | amd64、arm64 | `ltaskmgr_版本_架构.deb` |
 | Fedora / DNF | x86_64、aarch64 | `ltaskmgr-版本-1.架构.rpm` |
 | Alpine APK | x86_64、aarch64 | `ltaskmgr-版本-r0-架构.apk` |
-| Homebrew | macOS / Linux，Intel / ARM64 | `ltaskmgr.rb`，以及清单归档内的 `homebrew/Formula/ltaskmgr.rb` |
+| Homebrew | macOS ARM64；Linux Intel / ARM64 | `ltaskmgr.rb`，以及清单归档内的 `homebrew/Formula/ltaskmgr.rb` |
 | WinGet | Windows x64 | 清单归档内的 `winget/manifests/m/Moyilong/LTaskMgr/版本/` |
 
 这里 APK 指 Alpine Linux 软件包。Homebrew formula、WinGet 清单打包为 `ltaskmgr-v版本-packaging.tar.gz`。原有 Windows ZIP、macOS/GNU Linux tar.gz 继续提供，另增加两种架构的 musl tar.gz。`SHA256SUMS.txt` 覆盖归档、软件包和 formula。
@@ -75,7 +75,7 @@ PowerShell 7 可在 Linux/macOS/Windows 上运行生成脚本；本地 Windows P
 nfpm package --packager deb --config dist/packaging/nfpm-deb-amd64.json --target dist/ltaskmgr_0.3.0_amd64.deb
 nfpm package --packager rpm --config dist/packaging/nfpm-rpm-amd64.json --target dist/ltaskmgr-0.3.0-1.x86_64.rpm
 
-# 把四份 macOS/musl tar.gz 和 Windows ZIP 放进 dist 后
+# 把三份 macOS/musl tar.gz 和 Windows ZIP 放进 dist 后
 ./scripts/package-release.ps1 -Mode Metadata -Version 0.3.0
 
 # 独立测试：版本、SHA、ZIP 路径、架构、库归属、安装目录和非法输入

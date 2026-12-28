@@ -92,7 +92,6 @@ if ($Mode -eq 'Linux') {
     exit 0
 }
 
-$macIntel = Asset "ltaskmgr-v$Version-x86_64-apple-darwin.tar.gz"
 $macArm = Asset "ltaskmgr-v$Version-aarch64-apple-darwin.tar.gz"
 $linuxIntel = Asset "ltaskmgr-v$Version-x86_64-unknown-linux-musl.tar.gz"
 $linuxArm = Asset "ltaskmgr-v$Version-aarch64-unknown-linux-musl.tar.gz"
@@ -114,13 +113,10 @@ class Ltaskmgr < Formula
   license "MIT"
 
   on_macos do
+    depends_on arch: :arm64
     on_arm do
       url "$($macArm.Url)"
       sha256 "$($macArm.Sha256)"
-    end
-    on_intel do
-      url "$($macIntel.Url)"
-      sha256 "$($macIntel.Sha256)"
     end
   end
 

@@ -8,7 +8,7 @@ $payload = Join-Path $fixture 'payload'
 [IO.Directory]::CreateDirectory($assets) | Out-Null
 [IO.Directory]::CreateDirectory($payload) | Out-Null
 $version = '1.2.3-rc.1'
-foreach ($target in @('x86_64-apple-darwin', 'aarch64-apple-darwin', 'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl')) {
+foreach ($target in @('aarch64-apple-darwin', 'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl')) {
     [IO.File]::WriteAllText((Join-Path $assets "ltaskmgr-v$version-$target.tar.gz"), "archive fixture for $target")
 }
 $windowsName = "ltaskmgr-v$version-x86_64-pc-windows-msvc"
