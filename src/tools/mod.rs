@@ -1,0 +1,508 @@
+mod ntp;
+mod smb;
+
+use crate::{
+    terminal::Key,
+    ui::{Line, Style, fit},
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime},
+};
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Smb,
+    Ntp,
+}
+struct Entry {
+    kind: Kind,
+    title: &'static str,
+    description: &'static str,
+}
+enum ResultData {
+    Smb(smb::Report),
+    Ntp(ntp::Sample),
+}
+struct Job {
+    kind: Kind,
+    receiver: Receiver<Result<ResultData, String>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.thread.take() {
+            // Reap a running Samba child before exiting. Native queries/DNS are
+            // read-only and may finish independently if the UI is closed.
+            if worker.is_finished() || (cfg!(unix) && self.kind == Kind::Smb) {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+pub struct Tools {
+    entries: Vec<Entry>,
+    backend: Option<smb::Backend>,
+    selected: usize,
+    page: Option<Kind>,
+    scroll: usize,
+    report: Option<smb::Report>,
+    sample: Option<ntp::Sample>,
+    server: String,
+    editing: Option<String>,
+    confirming: bool,
+    message: String,
+    job: Option<Job>,
+    smb_started: Option<Instant>,
+}
+
+impl Tools {
+    pub fn new() -> Self {
+        Self::with_backend(smb::Backend::detect())
+    }
+
+    fn with_backend(backend: Option<smb::Backend>) -> Self {
+        let mut entries = Vec::new();
+        if let Some(backend) = &backend {
+            entries.push(Entry {
+                kind: Kind::Smb,
+                title: "SMB 连接状态",
+                description: backend.label(),
+            });
+        }
+        entries.push(Entry {
+            kind: Kind::Ntp,
+            title: "NTP 校时",
+            description: "查询服务器时间、偏差，确认后设置系统时间",
+        });
+        Self {
+            entries,
+            backend,
+            selected: 0,
+            page: None,
+            scroll: 0,
+            report: None,
+            sample: None,
+            server: "pool.ntp.org".into(),
+            editing: None,
+            confirming: false,
+            message: String::new(),
+            job: None,
+            smb_started: None,
+        }
+    }
+
+    fn refresh(&mut self, kind: Kind) {
+        if self.job.is_some() {
+            self.message = "查询正在进行，请稍候".into();
+            return;
+        }
+        self.message.clear();
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let backend = self.backend.clone();
+        let server = self.server.clone();
+        if kind == Kind::Smb {
+            self.smb_started = Some(Instant::now());
+        } else {
+            self.sample = None;
+            self.confirming = false;
+        }
+        let worker = thread::spawn(move || {
+            let result = match kind {
+                Kind::Smb => backend
+                    .ok_or_else(|| "SMB 工具不可用".to_string())
+                    .and_then(|backend| backend.read(&cancelled))
+                    .map(ResultData::Smb),
+                Kind::Ntp => ntp::query(&server).map(ResultData::Ntp),
+            };
+            let _ = sender.send(result);
+        });
+        self.job = Some(Job {
+            kind,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
+    pub fn poll(&mut self, active: bool) {
+        if let Some(job) = &self.job {
+            let result = match job.receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => Some(Err("工具查询意外中断".into())),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                let kind = job.kind;
+                self.job = None;
+                match result {
+                    Ok(ResultData::Smb(report)) => self.report = Some(report),
+                    Ok(ResultData::Ntp(sample)) => self.sample = Some(sample),
+                    Err(error) => {
+                        self.message = error;
+                        if kind == Kind::Smb {
+                            self.report = None;
+                        }
+                    }
+                }
+            }
+        }
+        if active
+            && self.page == Some(Kind::Smb)
+            && self.job.is_none()
+            && self
+                .smb_started
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+        {
+            self.refresh(Kind::Smb);
+        }
+    }
+
+    /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
+    pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.confirming {
+            match key {
+                Key::Char('y' | 'Y') => {
+                    self.message = match self
+                        .sample
+                        .as_ref()
+                        .ok_or_else(|| "请先查询 NTP".to_string())
+                        .and_then(ntp::apply)
+                    {
+                        Ok(()) => "系统时间已校正".into(),
+                        Err(error) => error,
+                    };
+                    self.confirming = false;
+                    self.sample = None;
+                }
+                Key::Escape | Key::Enter | Key::Char('n' | 'N') => {
+                    self.confirming = false;
+                    self.message = "已取消设置时间".into();
+                }
+                Key::Char('q') => return false,
+                _ => {}
+            }
+            return true;
+        }
+        if let Some(draft) = &mut self.editing {
+            match key {
+                Key::Escape => self.editing = None,
+                Key::Enter => {
+                    self.server = draft.trim().to_owned();
+                    self.editing = None;
+                    self.refresh(Kind::Ntp);
+                }
+                Key::Backspace => {
+                    draft.pop();
+                }
+                Key::Char(c) if !c.is_control() && draft.len() < 253 => draft.push(c),
+                _ => {}
+            }
+            return true;
+        }
+        if let Some(page) = self.page {
+            match key {
+                Key::Escape => {
+                    self.page = None;
+                    self.scroll = 0;
+                    self.message.clear();
+                }
+                Key::Char('r' | 'R') | Key::Enter => self.refresh(page),
+                Key::Char('e') if page == Kind::Ntp => {
+                    if self.job.is_none() {
+                        self.editing = Some(self.server.clone());
+                    }
+                }
+                Key::Char('s') if page == Kind::Ntp => {
+                    match self
+                        .sample
+                        .as_ref()
+                        .ok_or_else(|| "请先查询 NTP".to_string())
+                        .and_then(ntp::Sample::validate)
+                    {
+                        Ok(_) => {
+                            self.confirming = true;
+                            self.scroll = 0;
+                        }
+                        Err(error) => self.message = error,
+                    }
+                }
+                Key::Up => self.scroll = self.scroll.saturating_sub(1),
+                Key::Down => self.scroll = self.scroll.saturating_add(1),
+                Key::PageUp => {
+                    self.scroll = self.scroll.saturating_sub(height.saturating_sub(8).max(1))
+                }
+                Key::PageDown => {
+                    self.scroll = self.scroll.saturating_add(height.saturating_sub(8).max(1))
+                }
+                Key::Home => self.scroll = 0,
+                Key::End => self.scroll = usize::MAX,
+                _ => return false,
+            }
+        } else {
+            match key {
+                Key::Up => self.selected = self.selected.saturating_sub(1),
+                Key::Down => self.selected = (self.selected + 1).min(self.entries.len() - 1),
+                Key::Enter => {
+                    let kind = self.entries[self.selected].kind;
+                    self.page = Some(kind);
+                    self.scroll = 0;
+                    self.message.clear();
+                    if kind == Kind::Smb {
+                        self.refresh(kind);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub fn footer(&self) -> &'static str {
+        if self.confirming {
+            return "y 确认修改系统时间 | Enter / n / Esc 取消";
+        }
+        if self.editing.is_some() {
+            return "输入 NTP 主机名/IP[:端口] · Enter 查询 · Esc 取消";
+        }
+        match self.page {
+            None => "↑↓选择工具 Enter打开 | Tab切换页面 q退出",
+            Some(Kind::Smb) => "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
+            Some(Kind::Ntp) => "e编辑服务器 Enter/r查询 s设置时间 Esc返回工具 | q退出",
+        }
+    }
+
+    pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        let mut rows = Vec::new();
+        if self.confirming {
+            rows.push(line("确认校正系统时间", Style::Warning));
+            if let Some(sample) = &self.sample {
+                rows.push(line(
+                    format!("服务器：{} ({})", sample.server, sample.peer),
+                    Style::Normal,
+                ));
+                rows.push(line(
+                    format!("当前：{}", ntp::display_time(SystemTime::now())),
+                    Style::Normal,
+                ));
+                rows.push(line(
+                    format!(
+                        "目标：{}",
+                        sample.target().map(ntp::display_time).unwrap_or_else(|e| e)
+                    ),
+                    Style::Accent,
+                ));
+                rows.push(line(
+                    format!("调整：{:+.3} ms", sample.offset_ns as f64 / 1e6),
+                    Style::Warning,
+                ));
+            }
+            rows.push(line("按 y 执行；Enter / n / Esc 取消", Style::Warning));
+        } else {
+            match self.page {
+                None => {
+                    rows.push(line("可用工具", Style::Header));
+                    for (index, entry) in self.entries.iter().enumerate() {
+                        rows.push(line(
+                            format!(
+                                "{} {}",
+                                if index == self.selected { "›" } else { " " },
+                                entry.title
+                            ),
+                            if index == self.selected {
+                                Style::Selected
+                            } else {
+                                Style::Normal
+                            },
+                        ));
+                        rows.push(line(format!("  {}", entry.description), Style::Muted));
+                    }
+                }
+                Some(Kind::Smb) => {
+                    rows.push(line(
+                        self.backend.as_ref().map(|b| b.label()).unwrap_or("SMB"),
+                        Style::Header,
+                    ));
+                    if let Some(report) = &self.report {
+                        for table in &report.tables {
+                            table_rows(table, width, &mut rows);
+                        }
+                        rows.extend(report.raw.iter().map(|text| line(text, Style::Normal)));
+                        rows.extend(report.notes.iter().map(|text| line(text, Style::Warning)));
+                    }
+                }
+                Some(Kind::Ntp) => {
+                    rows.push(line("NTP 时间校对", Style::Header));
+                    rows.push(line(
+                        format!(
+                            "服务器  {}{}",
+                            self.editing.as_ref().unwrap_or(&self.server),
+                            if self.editing.is_some() { "▏" } else { "" }
+                        ),
+                        if self.editing.is_some() {
+                            Style::Selected
+                        } else {
+                            Style::Normal
+                        },
+                    ));
+                    rows.push(line(
+                        format!("本机时间  {}", ntp::display_time(SystemTime::now())),
+                        Style::Normal,
+                    ));
+                    if let Some(sample) = &self.sample {
+                        rows.push(line(
+                            format!(
+                                "服务器时间  {}",
+                                sample.target().map(ntp::display_time).unwrap_or_else(|e| e)
+                            ),
+                            Style::Accent,
+                        ));
+                        rows.push(line(
+                            format!(
+                                "偏差  {:+.3} ms   往返延迟  {:.3} ms",
+                                sample.offset_ns as f64 / 1e6,
+                                sample.delay_ns as f64 / 1e6
+                            ),
+                            Style::Normal,
+                        ));
+                        rows.push(line(
+                            format!("响应地址  {}   Stratum {}", sample.peer, sample.stratum),
+                            Style::Muted,
+                        ));
+                        rows.push(line(
+                            format!("结果有效期  {} / 30 秒", sample.age().as_secs()),
+                            Style::Muted,
+                        ));
+                    }
+                    rows.push(line(
+                        "查询不会自动修改系统时间；s 预览并确认校时",
+                        Style::Muted,
+                    ));
+                }
+            }
+            if self.job.is_some() {
+                rows.push(line("正在查询…", Style::Accent));
+            }
+            if !self.message.is_empty() {
+                rows.push(line(&self.message, Style::Warning));
+            }
+        }
+        self.scroll = self.scroll.min(rows.len().saturating_sub(height));
+        rows.into_iter().skip(self.scroll).take(height).collect()
+    }
+}
+
+fn line(text: impl Into<String>, style: Style) -> Line {
+    Line {
+        text: text.into(),
+        style,
+    }
+}
+
+fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
+    rows.push(line(
+        format!("{} · {}", table.title, table.rows.len()),
+        Style::Purple,
+    ));
+    if table.rows.is_empty() {
+        rows.push(line("无", Style::Muted));
+        return;
+    }
+    let mut widths: Vec<_> = table
+        .headers
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            table
+                .rows
+                .iter()
+                .filter_map(|row| row.get(index))
+                .map(|v| v.width())
+                .max()
+                .unwrap_or(0)
+                .max(name.width())
+                .min(48)
+        })
+        .collect();
+    let gaps = widths.len().saturating_sub(1) * 2;
+    while widths.iter().sum::<usize>() + gaps > width {
+        let Some((index, _)) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w > 4)
+            .max_by_key(|(_, w)| **w)
+        else {
+            break;
+        };
+        widths[index] -= 1;
+    }
+    rows.push(line(
+        table
+            .headers
+            .iter()
+            .zip(&widths)
+            .map(|(v, w)| fit(v, *w))
+            .collect::<Vec<_>>()
+            .join("  "),
+        Style::Header,
+    ));
+    rows.extend(table.rows.iter().map(|row| {
+        line(
+            row.iter()
+                .zip(&widths)
+                .map(|(v, w)| fit(v, *w))
+                .collect::<Vec<_>>()
+                .join("  "),
+            Style::Normal,
+        )
+    }));
+    rows.push(line("", Style::Normal));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unavailable_optional_backend_is_not_listed_or_started() {
+        let mut tools = Tools::with_backend(None);
+        assert_eq!(tools.entries.len(), 1);
+        assert!(tools.entries.iter().all(|e| e.kind != Kind::Smb));
+        tools.poll(true);
+        assert!(tools.job.is_none());
+        assert!(tools.message.is_empty());
+    }
+    #[test]
+    fn ntp_requires_a_query_and_enter_cancels_confirmation() {
+        let mut tools = Tools::new();
+        tools.selected = tools
+            .entries
+            .iter()
+            .position(|e| e.kind == Kind::Ntp)
+            .unwrap();
+        assert!(tools.input(Key::Enter, 30));
+        assert!(tools.job.is_none());
+        tools.input(Key::Char('s'), 30);
+        assert!(!tools.confirming);
+        assert!(tools.message.contains("先查询"));
+        tools.confirming = true;
+        tools.input(Key::Enter, 30);
+        assert!(!tools.confirming);
+        assert!(tools.message.contains("取消"));
+        tools.input(Key::Char('e'), 30);
+        tools.input(Key::Char('q'), 30);
+        assert!(tools.editing.as_ref().unwrap().ends_with('q'));
+        tools.input(Key::Escape, 30);
+        assert_eq!(tools.server, "pool.ntp.org");
+    }
+}

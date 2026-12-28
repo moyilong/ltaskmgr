@@ -277,6 +277,7 @@ pub struct App {
     pub disk_scroll: usize,
     pub system_scroll: usize,
     pub bus_scroll: usize,
+    tools: crate::tools::Tools,
     bus_selected: Option<String>,
     bus_collapsed: HashSet<String>,
     bus_query: String,
@@ -537,6 +538,7 @@ impl App {
             disk_scroll: 0,
             system_scroll: 0,
             bus_scroll: 0,
+            tools: crate::tools::Tools::new(),
             bus_selected: None,
             bus_collapsed: HashSet::new(),
             bus_query: String::new(),
@@ -561,6 +563,9 @@ impl App {
                 .retain(|id| data.buses.devices.iter().any(|d| &d.id == id));
         }
         self.reconcile_bus_selection(100);
+    }
+    pub fn poll_tools(&mut self) {
+        self.tools.poll(self.tab == 7 && !self.help && !self.paused);
     }
     pub fn processes(&self) -> Vec<&Process> {
         let Some(snapshot) = &self.snapshot else {
@@ -821,6 +826,9 @@ impl App {
             self.help = false;
             return Effect::None;
         }
+        if self.tab == 7 && self.tools.input(key, height) {
+            return Effect::None;
+        }
         if self.bus_searching {
             match key {
                 Key::Escape => {
@@ -864,7 +872,7 @@ impl App {
             .max(1) as isize;
         match key {
             Key::Char('q') => return Effect::Quit,
-            Key::Tab => self.tab = (self.tab + 1) % 7,
+            Key::Tab => self.tab = (self.tab + 1) % 8,
             Key::Char('1') => self.tab = 0,
             Key::Char('2') => self.tab = 1,
             Key::Char('3') => self.tab = 2,
@@ -872,6 +880,7 @@ impl App {
             Key::Char('5') => self.tab = 4,
             Key::Char('6') => self.tab = 5,
             Key::Char('7') => self.tab = 6,
+            Key::Char('8') => self.tab = 7,
             Key::Char('?') => self.help = true,
             Key::Char(' ') => {
                 self.paused = !self.paused;
@@ -1617,7 +1626,16 @@ impl App {
             ),
             line(
                 (if width < 80 {
-                    ["进程", "资源", "传感器", "网卡", "硬盘", "系统", "总线"]
+                    [
+                        "进程",
+                        "资源",
+                        "传感器",
+                        "网卡",
+                        "硬盘",
+                        "系统",
+                        "总线",
+                        "工具",
+                    ]
                 } else {
                     [
                         "进程管理",
@@ -1627,19 +1645,25 @@ impl App {
                         "硬盘",
                         "系统信息",
                         "总线",
+                        "工具",
                     ]
                 })
                 .iter()
                 .enumerate()
                 .map(|(index, title)| {
-                    if self.tab == index {
-                        format!("[{} {title}]", index + 1)
+                    let title = if width < 80 {
+                        format!("{}{title}", index + 1)
                     } else {
                         format!("{} {title}", index + 1)
+                    };
+                    if self.tab == index {
+                        format!("[{title}]")
+                    } else {
+                        title
                     }
                 })
                 .collect::<Vec<_>>()
-                .join("  "),
+                .join(if width < 100 { " " } else { "  " }),
                 Style::Accent,
             ),
             line("", Style::Normal),
@@ -1649,7 +1673,7 @@ impl App {
             rows.extend([
                 line("快捷键 · 按任意键返回", Style::Header),
                 line(
-                    "Tab / 1–7     切换 Tab       Space 暂停/恢复刷新",
+                    "Tab / 1–8     切换 Tab       Space 暂停/恢复刷新",
                     Style::Normal,
                 ),
                 line(
@@ -1673,7 +1697,7 @@ impl App {
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
                 line("资源: c CPU / m 内存 / g GPU", Style::Normal),
                 line(
-                    "3 传感器 / 4 网卡 / 5 硬盘 / 6 系统信息 / 7 总线",
+                    "3 传感器 / 4 网卡 / 5 硬盘 / 6 系统信息 / 7 总线 / 8 工具",
                     Style::Normal,
                 ),
                 line("硬盘: d 容量与 I/O / h SMART / R 刷新 SMART", Style::Normal),
@@ -1688,6 +1712,11 @@ impl App {
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
             ]);
+        } else if self.tab == 7 {
+            let body = self
+                .tools
+                .rows(width.saturating_sub(4), body_height.saturating_sub(2));
+            rows.extend(panel("工具", &body, width));
         } else if self.tab == 6 {
             self.reconcile_bus_selection(width);
             let view = self.bus_view(width);
@@ -1837,6 +1866,7 @@ impl App {
                     1 => "↑↓滚动 c/m/g跳转 Tab切换页面 | ?帮助 q退出",
                     4 => "↑↓滚动 d磁盘 h SMART R刷新SMART | ?帮助 q退出",
                     6 => "↑↓选择 ←→折叠展开 Enter切换 /搜索 c收起 e展开 Esc清除",
+                    7 => self.tools.footer(),
                     _ => "↑↓滚动 PgUp/PgDn翻页 Home/End首尾 | ?帮助 q退出",
                 },
                 Style::Accent,
@@ -1932,6 +1962,8 @@ mod tests {
         app.input(Key::Down, 100, 30);
         assert_eq!(app.bus_scroll, 0);
         assert_eq!(app.system_scroll, 0);
+        app.input(Key::Tab, 100, 30);
+        assert_eq!(app.tab, 7);
         app.input(Key::Tab, 100, 30);
         assert_eq!(app.tab, 0);
     }
