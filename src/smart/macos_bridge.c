@@ -82,14 +82,16 @@ static int read_ata(io_service_t service, SmartRecord *record) {
   }
   HRESULT hr = (*plugin)->QueryInterface(
       plugin, CFUUIDGetUUIDBytes(kIOATASMARTInterfaceID), (LPVOID *)&smart);
-  IODestroyPlugInInterface(plugin);
   if (hr || !smart) {
     snprintf(record->error, sizeof(record->error),
              "IOKit ATA QueryInterface failed (0x%08x)", (unsigned)hr);
     if (smart)
       (*smart)->Release(smart);
+    IODestroyPlugInInterface(plugin);
     return 0;
   }
+  /* IODestroyPlugInInterface stops the plugin/user client. Keep it alive
+   * until every SMART call and the SMART interface release have completed. */
   record->error[0] = 0;
   record->kind = 1;
   _Alignas(8) uint8_t data[512] = {0};
@@ -118,6 +120,7 @@ static int read_ata(io_service_t service, SmartRecord *record) {
   if ((*smart)->SMARTReturnStatus(smart, &exceeded) == kIOReturnSuccess)
     record->status = exceeded ? 0 : 1;
   (*smart)->Release(smart);
+  IODestroyPlugInInterface(plugin);
   return 1;
 #else
   (void)service;
@@ -144,20 +147,23 @@ static int read_nvme(io_service_t service, SmartRecord *record) {
   }
   HRESULT hr = (*plugin)->QueryInterface(
       plugin, CFUUIDGetUUIDBytes(kIONVMeSMARTInterfaceID), (LPVOID *)&smart);
-  IODestroyPlugInInterface(plugin);
   if (hr || !smart) {
     snprintf(record->error, sizeof(record->error),
              "IOKit NVMe QueryInterface failed (0x%08x)", (unsigned)hr);
     if (smart)
       (*smart)->Release(smart);
+    IODestroyPlugInInterface(plugin);
     return 0;
   }
+  /* QueryInterface retains the COM object, but does not protect its Mach
+   * connection from an explicit plugin Stop via IODestroyPlugInInterface. */
   record->error[0] = 0;
   record->kind = 2;
   if (!(*smart)->SMARTReadData) {
     snprintf(record->error, sizeof(record->error),
              "IOKit NVMe interface has no SMARTReadData method");
     (*smart)->Release(smart);
+    IODestroyPlugInInterface(plugin);
     return 1;
   }
   _Alignas(8) uint8_t data[512] = {0};
@@ -169,6 +175,7 @@ static int read_nvme(io_service_t service, SmartRecord *record) {
     snprintf(record->error, sizeof(record->error),
              "IOKit NVMe SMART read failed (0x%08x)", (unsigned)result);
   (*smart)->Release(smart);
+  IODestroyPlugInInterface(plugin);
   return 1;
 }
 

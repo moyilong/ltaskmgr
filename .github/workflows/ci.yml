@@ -69,6 +69,11 @@ jobs:
           xcrun clang -std=c11 -Wall -Wextra -Werror
           -Wno-deprecated-declarations -DLTASKMGR_FORCE_NVME_COMPAT
           -fsyntax-only src/smart/macos_bridge.c
+      - name: Test macOS SMART plugin lifetime
+        if: runner.os == 'macOS'
+        run: |
+          xcrun clang -std=c11 -Wall -Wextra -Werror -Wno-deprecated-declarations tests/macos_smart_lifetime.c -framework IOKit -framework CoreFoundation -o target/macos-smart-lifetime
+          target/macos-smart-lifetime
       - run: cargo build --locked --release
       - name: Test C ABI (Unix)
         if: runner.os != 'Windows'
