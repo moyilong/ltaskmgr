@@ -12,6 +12,50 @@ use std::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, Debug)]
+pub enum ProcessColor {
+    Running,
+    Sleeping,
+    Idle,
+    Stopped,
+    Blocked,
+    Tracing,
+    Defunct,
+    Unknown,
+}
+
+impl ProcessColor {
+    fn ansi(self, selected: bool) -> &'static str {
+        // Selection adds a blue background and bold text while retaining the
+        // status foreground, including for zombie/stopped processes.
+        let colors = match self {
+            Self::Running => ["\x1b[0;92m", "\x1b[0;1;44;92m"],
+            Self::Sleeping => ["\x1b[0;94m", "\x1b[0;1;44;94m"],
+            Self::Idle => ["\x1b[0;90m", "\x1b[0;1;44;90m"],
+            Self::Stopped => ["\x1b[0;93m", "\x1b[0;1;44;93m"],
+            Self::Blocked => ["\x1b[0;96m", "\x1b[0;1;44;96m"],
+            Self::Tracing => ["\x1b[0;95m", "\x1b[0;1;44;95m"],
+            Self::Defunct => ["\x1b[0;91m", "\x1b[0;1;44;91m"],
+            Self::Unknown => ["\x1b[0;37m", "\x1b[0;1;44;37m"],
+        };
+        colors[usize::from(selected)]
+    }
+}
+
+fn process_style(status: &str, selected: bool) -> Style {
+    let color = match status {
+        "Runnable" | "Running" | "Waking" => ProcessColor::Running,
+        "Sleeping" => ProcessColor::Sleeping,
+        "Idle" => ProcessColor::Idle,
+        "Stopped" | "Parked" => ProcessColor::Stopped,
+        "UninterruptibleDiskSleep" | "LockBlocked" => ProcessColor::Blocked,
+        "Tracing" => ProcessColor::Tracing,
+        "Zombie" | "Dead" | "Wakekill" => ProcessColor::Defunct,
+        _ => ProcessColor::Unknown,
+    };
+    Style::Process { color, selected }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum Style {
     Normal,
     Muted,
@@ -20,6 +64,7 @@ pub enum Style {
     Header,
     Selected,
     Warning,
+    Process { color: ProcessColor, selected: bool },
 }
 impl Style {
     fn ansi(self) -> &'static str {
@@ -31,6 +76,7 @@ impl Style {
             Self::Header => "\x1b[1;96m",
             Self::Selected => "\x1b[30;106m",
             Self::Warning => "\x1b[0;93m",
+            Self::Process { color, selected } => color.ansi(selected),
         }
     }
 }
@@ -1732,11 +1778,7 @@ impl App {
                         fit(&p.user, 10),
                         p.status
                     ),
-                    if is_selected {
-                        Style::Selected
-                    } else {
-                        Style::Normal
-                    },
+                    process_style(&p.status, is_selected),
                 ));
             }
             let selected_command = processes
