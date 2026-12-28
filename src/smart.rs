@@ -1,8 +1,12 @@
 use serde_json::Value;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+mod raw;
+#[cfg(windows)]
+mod windows;
 use std::{
-    io::Read,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -129,189 +133,25 @@ impl Drop for Monitor {
     }
 }
 
-fn find_tool() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LTASKMGR_SMARTCTL") {
-        return Some(path.into());
-    }
-    let filename = if cfg!(windows) {
-        "smartctl.exe"
-    } else {
-        "smartctl"
-    };
-    let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
-        folders.push(parent.into());
-    }
-    if cfg!(windows) {
-        for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(root) = std::env::var_os(variable) {
-                folders.push(PathBuf::from(root).join("smartmontools/bin"));
-            }
-        }
-    } else {
-        folders.extend(
-            [
-                "/usr/sbin",
-                "/usr/local/sbin",
-                "/opt/homebrew/sbin",
-                "/opt/local/sbin",
-            ]
-            .map(PathBuf::from),
-        );
-    }
-    folders
-        .into_iter()
-        .map(|folder| folder.join(filename))
-        .find(|path| path.is_file())
-}
-
-struct Running(Child);
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn run(tool: &Path, args: &[&str], stop: &AtomicBool) -> Result<(Value, u8), String> {
-    let mut command = Command::new(tool);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = Running(
-        command
-            .spawn()
-            .map_err(|e| format!("无法启动 smartctl：{e}"))?,
-    );
-    let stdout = child.0.stdout.take().ok_or("无法读取 smartctl 输出")?;
-    // Drain concurrently so large attribute/error logs cannot fill the pipe and deadlock.
-    let reader = thread::spawn(move || {
-        let mut output = Vec::new();
-        stdout
-            .take(4 * 1024 * 1024)
-            .read_to_end(&mut output)
-            .map(|_| output)
-    });
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let status = loop {
-        match child.0.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(error) => {
-                drop(child);
-                let _ = reader.join();
-                return Err(error.to_string());
-            }
-        }
-        if stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
-            drop(child);
-            let _ = reader.join();
-            return Err("SMART 读取超时或已取消".into());
-        }
-        thread::sleep(Duration::from_millis(25));
-    };
-    let output = reader
-        .join()
-        .map_err(|_| "SMART 输出读取失败")?
-        .map_err(|e| e.to_string())?;
-    let json = serde_json::from_slice(&output)
-        .map_err(|_| "smartctl 未返回有效 JSON；需要 smartmontools 7.0 或更新版本".to_string())?;
-    Ok((json, status.code().unwrap_or(1).clamp(0, 255) as u8))
-}
-
+#[cfg(target_os = "linux")]
 fn read_all(stop: &AtomicBool) -> State {
-    let Some(tool) = find_tool() else {
-        return State {
-            message: Some("SMART 不可用：请安装 smartmontools（smartctl）。".into()),
-            ..State::default()
-        };
-    };
-    let (scan, status) = match run(&tool, &["--scan-open", "--json"], stop) {
-        Ok(value) => value,
-        Err(message) => {
-            return State {
-                message: Some(message),
-                ..State::default()
-            };
-        }
-    };
-    let devices = match scan_devices(&scan) {
-        Ok(devices) => devices,
-        Err(message) => {
-            return State {
-                message: Some(message),
-                ..State::default()
-            };
-        }
-    };
-    if devices.is_empty() {
-        let message = if status & 7 != 0 {
-            tool_messages(&scan).unwrap_or_else(|| "SMART 扫描失败，请检查设备访问权限".into())
-        } else {
-            "未发现可读取 SMART 的物理磁盘；请检查权限或连接方式".into()
-        };
-        return State {
-            message: Some(message),
-            ..State::default()
-        };
-    }
-    let mut state = State::default();
-    for (path, kind) in devices {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let mut args = vec!["--xall", "--json"];
-        if !kind.is_empty() {
-            args.extend(["--device", &kind]);
-        }
-        args.extend(["--", &path]);
-        let report = match run(&tool, &args, stop) {
-            Ok((json, code)) => parse_device(&path, &kind, &json, code),
-            Err(error) => Device {
-                path: path.clone(),
-                model: "未知磁盘".into(),
-                serial: String::new(),
-                protocol: kind,
-                health: Health::Unknown,
-                values: Vec::new(),
-                attributes: Vec::new(),
-                error: Some(error),
-            },
-        };
-        state.devices.push(report);
-    }
-    state
+    linux::read_all(stop)
 }
-
-fn scan_devices(scan: &Value) -> Result<Vec<(String, String)>, String> {
-    let Some(devices) = scan.get("devices").and_then(Value::as_array) else {
-        return Err(tool_messages(scan)
-            .unwrap_or_else(|| "SMART 扫描未返回设备列表，请检查访问权限".into()));
-    };
-    let mut result = Vec::new();
-    for device in devices {
-        if let Some(name) = device["name"].as_str().filter(|v| !v.is_empty()) {
-            let kind = device["type"].as_str().unwrap_or("");
-            let identity = (name.to_string(), kind.to_string());
-            if !result.contains(&identity) {
-                result.push(identity);
-            }
-        }
-    }
-    Ok(result)
+#[cfg(windows)]
+fn read_all(stop: &AtomicBool) -> State {
+    windows::read_all(stop)
 }
-
+#[cfg(target_os = "macos")]
+fn read_all(stop: &AtomicBool) -> State {
+    macos::read_all(stop)
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn read_all(_: &AtomicBool) -> State {
+    State {
+        message: Some("此平台尚未接入原生 SMART".into()),
+        ..State::default()
+    }
+}
 fn tool_messages(json: &Value) -> Option<String> {
     let messages = json.pointer("/smartctl/messages")?.as_array()?;
     let errors: Vec<_> = messages
@@ -576,33 +416,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn subprocess_health_exit_code_keeps_json() {
-        #[cfg(windows)]
-        let (tool, args) = (
-            Path::new("powershell.exe"),
-            vec![
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Write-Output '{\"smart_status\":{\"passed\":false}}'; exit 8",
-            ],
-        );
-        #[cfg(unix)]
-        let (tool, args) = (
-            Path::new("sh"),
-            vec![
-                "-c",
-                "printf '%s' '{\"smart_status\":{\"passed\":false}}'; exit 8",
-            ],
-        );
-        let (json, status) = run(tool, &args, &AtomicBool::new(false)).unwrap();
-        assert_eq!(status, 8);
-        assert_eq!(
-            parse_device("/dev/test", "ata", &json, status).health,
-            Health::Failed
-        );
-    }
-    #[test]
     fn current_failing_attributes_and_historical_errors_are_distinct() {
         assert_eq!(
             parse_device("/dev/test", "ata", &json!({}), 16).health,
@@ -758,16 +571,5 @@ mod tests {
         );
         assert_eq!(denied.health, Health::Unknown);
         assert!(denied.error.unwrap().contains("Permission denied"));
-    }
-    #[test]
-    fn scan_preserves_transport_and_deduplicates() {
-        let scan = json!({"devices":[{"name":"/dev/sda","type":"sat"},{"name":"/dev/nvme0","type":"nvme"},{"name":"/dev/sda","type":"sat"}]});
-        assert_eq!(
-            scan_devices(&scan).unwrap(),
-            vec![
-                ("/dev/sda".into(), "sat".into()),
-                ("/dev/nvme0".into(), "nvme".into())
-            ]
-        );
     }
 }

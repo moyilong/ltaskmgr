@@ -69,6 +69,12 @@ jobs:
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: Test
         run: cargo test --locked --target ${{ matrix.target }}
+      - name: Verify Linux SMART ABI
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/native_smart_abi.c -o target/native-smart-abi
+          target/native-smart-abi
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Test C ABI (Unix)

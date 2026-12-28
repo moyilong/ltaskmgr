@@ -121,22 +121,19 @@ git push origin v0.2.0
 
 ## SMART 设置
 
-SMART 读取需要 **smartmontools 7.0+** 的 `smartctl`，不会自动安装或提权。
+SMART 使用各平台原生接口，不再依赖 libatasmart、smartctl 或 nvme-cli；`LTASKMGR_SMARTCTL` 不再使用。
 
-```sh
-# Debian / Ubuntu
-sudo apt install smartmontools
-# macOS (Homebrew)
-brew install smartmontools
-```
+- Linux：SATA/ATA 通过 `SG_IO` 的只读 ATA PASS-THROUGH 查询，NVMe 通过 `NVME_IOCTL_ADMIN_CMD` 读取健康日志。
+- Windows：通过 `DeviceIoControl` 查询物理磁盘；SATA 使用 ATA PASS-THROUGH，失败时尝试 SCSI/SAT 直通，NVMe 使用存储协议属性查询。
+- macOS：通过 IOKit SMART 插件读取。编译时使用 Xcode/Command Line Tools 的 SDK 声明，不猜测私有接口布局。ATA 接口和 NVMe 接口分别按 SDK 中的头文件启用；标准 SDK 未提供 NVMe SMART 头文件时，NVMe 健康日志不可用。驱动未导出接口的设备保留读取错误与未知状态。
 
-Windows 安装 smartmontools 后，程序会查找 PATH 和常见安装目录；也可以把 `smartctl.exe` 及其运行依赖放在 `ltaskmgr.exe` 同一目录。自定义位置可通过环境变量 `LTASKMGR_SMARTCTL` 指定完整路径。
+Windows 通常需要以管理员身份启动，Linux/macOS 通常需要 root 或适当设备访问权限。USB 转接盒、RAID 和部分控制器能否透传 SMART，取决于所用后端和设备支持。Linux 枚举物理 ATA/SCSI 块设备与 NVMe 控制器，不把分区重复显示为磁盘；NVMe 每个控制器读取一次健康日志。
 
-Windows 通常需要以管理员身份启动，Linux/macOS 通常需要 root 或适当设备访问权限。USB 转接盒、RAID 和部分控制器能否透传 SMART，取决于 `smartctl` 和设备支持。
+程序仅执行只读扫描与查询，不启用 SMART、不启动自检、不修改磁盘设置。SMART 使用独立后台任务并缓存结果，自动更新和按 R 更新均不会阻塞普通系统采集。Linux NVMe/ATA 与 Windows ATA/SAT 命令设置 2 秒超时；Windows 存储属性查询与 macOS IOKit 调用遵循系统超时。原生调用不能像子进程一样强制终止，销毁采集器会等待当前调用返回。非交互快照最多额外等待 10 秒获取结果，查询未完成时显示读取状态。
 
-程序仅执行只读扫描与查询，不启用 SMART、不启动自检、不修改磁盘设置。SMART 使用独立后台任务并缓存结果，自动更新和按 `R` 更新均不会阻塞普通系统采集。单条查询有超时限制。非交互快照最多额外等待 10 秒，查询未完成时显示读取状态。
+SATA 显示 ID、属性名、归一化当前值、最差值、阈值和原始值，并校验数据页长度与校验和。可从 IDENTIFY 获取型号、固件与容量，从属性获取温度与通电计数。三平台共用解析器；读取不到健康状态时保持未知，不根据正常属性猜测健康。当前未接入 ATA 扩展错误/自检日志和设备统计页；厂商计数器保留原始值，不猜测属性 241/242 的单位，属性 9 显示原始计数，避免把厂商采用的分钟等单位误当作小时。
 
-SATA 显示 ID、属性名、归一化当前值、最差值、阈值和原始值；原始值含义可能因厂商不同而异。NVMe 显示关键警告、已用寿命、备用空间、累计读写量、介质错误与非正常关机等字段。累计读写量按十进制自动换算为 B / KB / MB / GB / TB，保留两位小数。NVMe 数据单元按每单位 512,000 字节换算；SATA 使用扩展查询（smartctl --xall）中的有效逻辑扇区统计和设备报告的逻辑扇区大小，或明确标注 32 MiB / GiB 的厂商属性。不仅凭属性 ID 241/242 猜测单位，原始属性表保持原值，命令次数仍显示次数。未提供的数据不填零。健康状态保留设备报告，同时将已用寿命达到 100%、介质错误或相关 ATA 错误标为“注意”。
+NVMe 显示关键警告、已用寿命、备用空间、累计读写量、介质错误与非正常关机等字段。16 字节计数器按 u128 读取；数据单元按每单位 512,000 字节换算。累计读写量按十进制自动换算为 B / KB / MB / GB / TB，保留两位小数，命令次数仍显示次数。未提供的数据不填零。健康状态保留设备报告，同时将已用寿命达到 100%、介质错误等情况标为“注意”。
 
 ## 跨平台能力
 
@@ -146,7 +143,7 @@ SATA 显示 ID、属性名、归一化当前值、最差值、阈值和原始值
 | GPU 使用率 / 显存 | 驱动提供时支持 | 系统计数器提供时支持 | 系统提供时支持；统一内存显存容量可能为 N/A |
 | 磁盘读写速率 | 支持 | 支持 | 支持 |
 | 磁盘活动 / 空闲时间比例 | `/proc/diskstats` | 当前 N/A | 当前 N/A |
-| SATA / NVMe SMART | smartctl 支持的设备 | smartctl 支持的设备 | smartctl 支持的设备 |
+| SATA / NVMe SMART | 原生 SG_IO / NVMe ioctl | 原生 ATA、SAT / NVMe 存储协议查询 | IOKit SMART；受 SDK 与驱动接口限制 |
 | 温度 | hwmon；sysinfo thermal 回退 | 系统温度传感器 + WDDM GPU 温度，设备依赖 | 系统 SMC / HID 接口，设备依赖 |
 | 电压 / 电流 / 功率 / 风扇 | hwmon 导出时可用 | 当前未接入 | 当前未接入 |
 | 请求结束 / 暂停 / 恢复 | 支持，受权限限制 | 当前不支持 | 支持，受权限限制 |
@@ -187,6 +184,10 @@ src/gpu_temperature.rs  Windows GPU 温度
 src/gpu_dbus.rs   Linux D-Bus GPU 属性与后台缓存
 src/gpu_sysfs.rs  Linux DRM GPU 枚举、PCI 去重和设备温度
 src/smart.rs      SATA / NVMe SMART 扫描、解析与后台缓存
+src/smart/raw.rs    共用 ATA / NVMe 日志解析与单位换算
+src/smart/linux.rs  Linux ATA 只读直通与 NVMe 原生健康日志
+src/smart/windows.rs  Windows DeviceIoControl SMART
+src/smart/macos.rs  macOS IOKit SMART（SDK C 桥接）
 src/model.rs      快照、速率与 60 秒历史
 tests/cli.rs      可执行程序冒烟测试
 ```
