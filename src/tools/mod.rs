@@ -2,6 +2,7 @@ mod command;
 mod ntp;
 mod smb;
 mod storage;
+mod wol;
 
 use crate::{
     terminal::Key,
@@ -22,9 +23,15 @@ use unicode_width::UnicodeWidthStr;
 enum Kind {
     Smb,
     Ntp,
+    Wol,
     Zfs,
     Btrfs,
     Mdadm,
+}
+impl Kind {
+    fn auto_refresh(self) -> bool {
+        matches!(self, Self::Smb | Self::Zfs | Self::Btrfs | Self::Mdadm)
+    }
 }
 struct Entry {
     kind: Kind,
@@ -35,6 +42,7 @@ enum ResultData {
     Smb(smb::Report),
     Ntp(ntp::Sample),
     Storage(storage::Report),
+    Wol(String),
 }
 struct Job {
     kind: Kind,
@@ -46,8 +54,8 @@ impl Drop for Job {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(worker) = self.thread.take() {
-            // Reap a running Samba child before exiting. Native queries/DNS are
-            // read-only and may finish independently if the UI is closed.
+            // Reap external commands before exiting. Native queries/DNS and
+            // an already requested UDP send may finish independently.
             if worker.is_finished()
                 || (cfg!(unix) && self.kind == Kind::Smb)
                 || matches!(self.kind, Kind::Zfs | Kind::Btrfs | Kind::Mdadm)
@@ -78,6 +86,7 @@ pub struct Tools {
     message: String,
     job: Option<Job>,
     started: Option<(Kind, Instant)>,
+    wol: wol::Form,
 }
 
 impl Tools {
@@ -108,6 +117,11 @@ impl Tools {
             kind: Kind::Ntp,
             title: "NTP 校时",
             description: "查询服务器时间、偏差，确认后设置系统时间",
+        });
+        entries.push(Entry {
+            kind: Kind::Wol,
+            title: "WOL 唤醒",
+            description: "向目标 MAC 发送网络唤醒包，可指定广播地址与网卡",
         });
         if zfs.is_some() {
             entries.push(Entry {
@@ -150,10 +164,14 @@ impl Tools {
             message: String::new(),
             job: None,
             started: None,
+            wol: wol::Form::new(),
         }
     }
 
     fn refresh(&mut self, kind: Kind) {
+        if kind == Kind::Wol {
+            return;
+        }
         if self.job.is_some() {
             self.message = "查询正在进行，请稍候".into();
             return;
@@ -187,11 +205,36 @@ impl Tools {
                     .ok_or_else(|| "存储工具不可用".to_string())
                     .and_then(|backend| backend.read(&cancelled))
                     .map(ResultData::Storage),
+                Kind::Wol => Err("WOL 需要手动发送".into()),
             };
             let _ = sender.send(result);
         });
         self.job = Some(Job {
             kind,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
+    fn send_wol(&mut self, request: wol::Request) {
+        if self.job.is_some() {
+            return;
+        }
+        self.message.clear();
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let result = if cancelled.load(Ordering::Relaxed) {
+                Err("已取消 WOL 发送".into())
+            } else {
+                wol::send(&request).map(ResultData::Wol)
+            };
+            let _ = sender.send(result);
+        });
+        self.job = Some(Job {
+            kind: Kind::Wol,
             receiver,
             stop,
             thread: Some(worker),
@@ -208,7 +251,7 @@ impl Tools {
             if let Some(result) = result {
                 let kind = job.kind;
                 self.job = None;
-                if kind != Kind::Ntp {
+                if kind.auto_refresh() {
                     self.started = Some((kind, Instant::now()));
                 }
                 if self.page == Some(kind) {
@@ -217,6 +260,7 @@ impl Tools {
                 match result {
                     Ok(ResultData::Smb(report)) => self.report = Some(report),
                     Ok(ResultData::Ntp(sample)) => self.sample = Some(sample),
+                    Ok(ResultData::Wol(message)) => self.wol.finish(Ok(message)),
                     Ok(ResultData::Storage(report)) => match kind {
                         Kind::Zfs => self.zfs_report = Some(report),
                         Kind::Btrfs => self.btrfs_report = Some(report),
@@ -224,7 +268,9 @@ impl Tools {
                         _ => {}
                     },
                     Err(error) => {
-                        if self.page == Some(kind) {
+                        if kind == Kind::Wol {
+                            self.wol.finish(Err(error));
+                        } else if self.page == Some(kind) {
                             self.message = error;
                         }
                         if kind == Kind::Smb {
@@ -244,7 +290,7 @@ impl Tools {
             }
         }
         if active
-            && self.page.is_some_and(|kind| kind != Kind::Ntp)
+            && self.page.is_some_and(Kind::auto_refresh)
             && self.job.is_none()
             && self.started.is_none_or(|(kind, at)| {
                 self.page != Some(kind) || at.elapsed() >= Duration::from_secs(5)
@@ -256,6 +302,40 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::Wol) {
+            match self.wol.input(key, self.job.is_some()) {
+                wol::Input::Handled => return true,
+                wol::Input::Back => {
+                    if self.job.as_ref().is_some_and(|job| job.kind == Kind::Wol) {
+                        self.job = None;
+                    }
+                    self.page = None;
+                    self.scroll = 0;
+                    self.message.clear();
+                    return true;
+                }
+                wol::Input::Send(request) => {
+                    self.send_wol(request);
+                    return true;
+                }
+                wol::Input::Unhandled => {
+                    match key {
+                        Key::PageUp => {
+                            self.scroll =
+                                self.scroll.saturating_sub(height.saturating_sub(8).max(1))
+                        }
+                        Key::PageDown => {
+                            self.scroll =
+                                self.scroll.saturating_add(height.saturating_sub(8).max(1))
+                        }
+                        Key::Home => self.scroll = 0,
+                        Key::End => self.scroll = usize::MAX,
+                        _ => return false,
+                    }
+                    return true;
+                }
+            }
+        }
         if self.confirming {
             match key {
                 Key::Char('y' | 'Y') => {
@@ -347,7 +427,7 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind != Kind::Ntp {
+                    if kind.auto_refresh() {
                         self.refresh(kind);
                     }
                 }
@@ -370,6 +450,7 @@ impl Tools {
                 "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出"
             }
             Some(Kind::Ntp) => "e编辑服务器 Enter/r查询 s设置时间 Esc返回工具 | q退出",
+            Some(Kind::Wol) => self.wol.footer(),
         }
     }
 
@@ -468,6 +549,7 @@ impl Tools {
                         }
                     }
                 }
+                Some(Kind::Wol) => rows.extend(self.wol.rows(width)),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
@@ -517,8 +599,15 @@ impl Tools {
                     ));
                 }
             }
-            if self.job.is_some() {
-                rows.push(line("正在查询…", Style::Accent));
+            if let Some(job) = &self.job {
+                rows.push(line(
+                    if job.kind == Kind::Wol {
+                        "正在发送 WOL…"
+                    } else {
+                        "正在查询…"
+                    },
+                    Style::Accent,
+                ));
             }
             if !self.message.is_empty() {
                 wrapped_rows(&self.message, width, Style::Warning, &mut rows);
@@ -635,6 +724,60 @@ fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
 mod tests {
     use super::*;
     #[test]
+    fn wol_form_dispatches_one_loopback_send_and_displays_result() {
+        let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut tools = Tools::with_backends(None, None, None, None);
+        tools.selected = tools
+            .entries
+            .iter()
+            .position(|e| e.kind == Kind::Wol)
+            .unwrap();
+        tools.input(Key::Enter, 30);
+        for value in [
+            "02:11:22:33:44:55".into(),
+            "127.0.0.1".into(),
+            receiver.local_addr().unwrap().port().to_string(),
+        ] {
+            tools.input(Key::Enter, 30);
+            for _ in 0..64 {
+                tools.input(Key::Backspace, 30);
+            }
+            for c in value.chars() {
+                tools.input(Key::Char(c), 30);
+            }
+            tools.input(Key::Enter, 30);
+            tools.input(Key::Down, 30);
+        }
+        tools.input(Key::Char('s'), 30);
+        let mut data = [0u8; 256];
+        let len = receiver.recv(&mut data).unwrap();
+        assert_eq!(len, 102);
+        assert_eq!(&data[..6], &[255; 6]);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while tools.job.is_some() && Instant::now() < deadline {
+            tools.poll(true);
+            thread::yield_now();
+        }
+        assert!(tools.job.is_none());
+        let text = tools
+            .rows(100, 30)
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect::<String>();
+        assert!(text.contains("已发送 102 字节"));
+        for _ in 0..3 {
+            tools.poll(true);
+        }
+        receiver.set_nonblocking(true).unwrap();
+        assert_eq!(
+            receiver.recv(&mut data).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    #[test]
     fn storage_tools_are_optional_independent_and_fit_small_terminals() {
         let fake = || std::path::PathBuf::from("unused-fixture-path");
         let mut tools = Tools::with_backends(
@@ -646,10 +789,12 @@ mod tests {
             Some(storage::Backend::Btrfs(fake())),
             Some(storage::Backend::Mdadm(fake())),
         );
-        assert_eq!(tools.entries.len(), 4);
-        tools.input(Key::Down, 8);
-        tools.input(Key::Down, 8);
-        tools.input(Key::Down, 8);
+        assert_eq!(tools.entries.len(), 5);
+        tools.selected = tools
+            .entries
+            .iter()
+            .position(|e| e.kind == Kind::Mdadm)
+            .unwrap();
         let menu = tools.rows(40, 3);
         assert!(menu.iter().any(|l| l.text.starts_with("› MD RAID")));
         assert!(tools.job.is_none());
@@ -671,11 +816,43 @@ mod tests {
     #[test]
     fn unavailable_optional_backend_is_not_listed_or_started() {
         let mut tools = Tools::with_backends(None, None, None, None);
-        assert_eq!(tools.entries.len(), 1);
+        assert_eq!(tools.entries.len(), 2);
         assert!(tools.entries.iter().all(|e| e.kind != Kind::Smb));
         tools.poll(true);
         assert!(tools.job.is_none());
         assert!(tools.message.is_empty());
+    }
+    #[test]
+    fn opening_wol_and_polling_never_send_or_auto_refresh() {
+        let mut tools = Tools::with_backends(None, None, None, None);
+        tools.selected = tools
+            .entries
+            .iter()
+            .position(|e| e.kind == Kind::Wol)
+            .unwrap();
+        tools.input(Key::Enter, 30);
+        for _ in 0..3 {
+            tools.poll(true);
+        }
+        tools.input(Key::Char('r'), 30);
+        assert!(tools.job.is_none());
+        tools.input(Key::Enter, 30);
+        for c in "02:11:22:33:44:55".chars() {
+            tools.input(Key::Char(c), 30);
+        }
+        tools.input(Key::Enter, 30);
+        tools.started = Some((Kind::Wol, Instant::now() - Duration::from_secs(60)));
+        tools.poll(true);
+        tools.refresh(Kind::Wol);
+        assert!(tools.job.is_none());
+        assert!(
+            tools
+                .rows(80, 20)
+                .iter()
+                .any(|r| r.text.contains("02:11:22:33:44:55"))
+        );
+        tools.input(Key::Escape, 30);
+        assert!(tools.page.is_none());
     }
     #[test]
     fn ntp_requires_a_query_and_enter_cancels_confirmation() {
