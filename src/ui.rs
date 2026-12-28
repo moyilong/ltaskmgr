@@ -8,7 +8,7 @@ use std::{
     io::{self, Write},
     time::Duration,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Style {
@@ -71,28 +71,104 @@ fn bar(value: f64, width: usize) -> String {
 }
 
 fn chart(values: &[Option<f64>], maximum: f64, height: usize) -> Vec<String> {
-    const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    (0..height)
-        .rev()
+    let width = values.len();
+    if height == 0 {
+        return Vec::new();
+    }
+    let mut cells = vec![vec![0u8; width]; height];
+    let mut previous = None;
+    for (column, value) in values.iter().enumerate() {
+        let Some(value) = value.filter(|value| value.is_finite()) else {
+            previous = None;
+            continue;
+        };
+        let point = (
+            (column * 2) as i32,
+            ((1.0 - (value / maximum.max(1.0)).clamp(0.0, 1.0)) * (height * 4 - 1) as f64).round()
+                as i32,
+        );
+        let (mut x, mut y) = previous.unwrap_or(point);
+        let dx = (point.0 - x).abs();
+        let dy = -(point.1 - y).abs();
+        let sx = if x < point.0 { 1 } else { -1 };
+        let sy = if y < point.1 { 1 } else { -1 };
+        let mut error = dx + dy;
+        loop {
+            // Each Braille cell contains 2 × 4 addressable dots.
+            const BITS: [[u8; 4]; 2] = [[1, 2, 4, 64], [8, 16, 32, 128]];
+            cells[y as usize / 4][x as usize / 2] |= BITS[x as usize % 2][y as usize % 4];
+            if (x, y) == point {
+                break;
+            }
+            let twice = 2 * error;
+            if twice >= dy {
+                error += dy;
+                x += sx;
+            }
+            if twice <= dx {
+                error += dx;
+                y += sy;
+            }
+        }
+        previous = Some(point);
+    }
+    cells
+        .into_iter()
         .map(|row| {
-            values
-                .iter()
-                .map(|value| match value {
-                    None => ' ',
-                    Some(value) => {
-                        let levels = (value.max(0.0) / maximum.max(1.0) * height as f64 * 8.0)
-                            .round() as usize;
-                        let level = levels.saturating_sub(row * 8).min(8);
-                        if level == 0 && row == 0 {
-                            '·'
-                        } else {
-                            BLOCKS[level]
-                        }
+            row.into_iter()
+                .map(|bits| {
+                    if bits == 0 {
+                        ' '
+                    } else {
+                        char::from_u32(0x2800 + bits as u32).unwrap()
                     }
                 })
                 .collect()
         })
         .collect()
+}
+
+fn panel(title: &str, content: &[Line], width: usize) -> Vec<Line> {
+    let width = width.max(4);
+    let caption = fit(&format!(" {title} "), width - 2);
+    let caption = caption.trim_end();
+    let mut result = vec![line(
+        format!("╭{}{}╮", caption, "─".repeat(width - 2 - caption.width())),
+        Style::Header,
+    )];
+    result.extend(
+        content
+            .iter()
+            .map(|row| line(format!("│ {} │", fit(&row.text, width - 4)), row.style)),
+    );
+    result.push(line(format!("╰{}╯", "─".repeat(width - 2)), Style::Header));
+    result
+}
+
+fn frame_resources(
+    rows: Vec<Line>,
+    sections: Vec<(usize, &str)>,
+    anchors: Vec<(char, usize)>,
+    width: usize,
+) -> (Vec<Line>, Vec<(char, usize)>) {
+    let mut framed = Vec::new();
+    let mut mapped = Vec::new();
+    for (index, &(start, title)) in sections.iter().enumerate() {
+        let end = sections.get(index + 1).map(|s| s.0).unwrap_or(rows.len());
+        let mut trimmed = end;
+        while trimmed > start && rows[trimmed - 1].text.is_empty() {
+            trimmed -= 1;
+        }
+        mapped.extend(
+            anchors
+                .iter()
+                .filter(|(_, position)| *position >= start && *position < end)
+                .map(|(key, _)| (*key, framed.len())),
+        );
+        framed.extend(panel(title, &rows[start..trimmed], width));
+        framed.push(line("", Style::Normal));
+    }
+    (framed, mapped)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,7 +224,7 @@ impl App {
     pub fn new(interval: Duration) -> Self {
         Self {
             snapshot: None,
-            history: History::default(),
+            history: History::new(interval),
             tab: 0,
             query: String::new(),
             searching: false,
@@ -297,6 +373,7 @@ impl App {
             Key::Char('?') => self.help = true,
             Key::Char(' ') => {
                 self.paused = !self.paused;
+                self.history.interrupt();
                 return Effect::Worker(Command::Pause(self.paused));
             }
             Key::Char('+') | Key::Char('-') => {
@@ -311,6 +388,7 @@ impl App {
                     (current + 1).min(3)
                 };
                 self.interval = Duration::from_millis(intervals[next] as u64);
+                self.history.set_interval(self.interval);
                 return Effect::Worker(Command::Interval(self.interval));
             }
             Key::Up | Key::Char('j') => self.navigate(-1),
@@ -354,7 +432,7 @@ impl App {
                 self.message = "正在刷新 SMART…".into();
                 return Effect::Worker(Command::RefreshSmart);
             }
-            Key::Char(c @ ('c' | 'g' | 'd' | 's' | 'h')) if self.tab == 1 => {
+            Key::Char(c @ ('c' | 'm' | 'n' | 'g' | 'd' | 's' | 'h')) if self.tab == 1 => {
                 let (_, anchors) = self.resources(width);
                 self.resource_scroll = anchors
                     .iter()
@@ -374,60 +452,31 @@ impl App {
                 Vec::new(),
             );
         };
+        let outer_width = width;
+        let width = width.saturating_sub(4);
         let mut rows = Vec::new();
         let mut anchors = vec![('c', 0)];
+        let mut sections = vec![(0, "CPU · 总览与核心")];
         let half = width.saturating_sub(3) / 2;
         let mem = percent(data.memory_used, data.memory_total);
         rows.push(line(
             format!(
-                "{} │ {}",
-                fit(
-                    &format!("CPU  {:.1}%  {}", data.cpu, bar(data.cpu, 18)),
-                    half
-                ),
-                fit(&format!("内存  {mem:.1}%  {}", bar(mem, 18)), half)
+                "总使用率  {:.1}%  {}    {} 个逻辑处理器",
+                data.cpu,
+                bar(data.cpu, 24),
+                data.cores.len()
             ),
             Style::Header,
         ));
+        rows.push(line("0–100%", Style::Muted));
+        rows.extend(
+            chart(&self.history.buckets("cpu", data.at, width), 100.0, 5)
+                .into_iter()
+                .map(|text| line(text, Style::Accent)),
+        );
         rows.push(line(
-            format!(
-                "{} │ {}",
-                fit(
-                    &format!("{} 个逻辑处理器 · 纵轴 0–100%", data.cores.len()),
-                    half
-                ),
-                fit(
-                    &format!(
-                        "{} / {}",
-                        bytes(data.memory_used as f64),
-                        bytes(data.memory_total as f64)
-                    ),
-                    half
-                )
-            ),
+            format!("{}现在", fit("← 最近 60 秒", width.saturating_sub(4))),
             Style::Muted,
-        ));
-        let cpu = chart(&self.history.buckets("cpu", data.at, half), 100.0, 4);
-        let memory = chart(&self.history.buckets("memory", data.at, half), 100.0, 4);
-        for (cpu, mem) in cpu.into_iter().zip(memory) {
-            rows.push(line(format!("{cpu} │ {mem}"), Style::Accent));
-        }
-        rows.push(line(
-            format!(
-                "{} │ {}",
-                fit("← 最近 60 秒                          现在 →", half),
-                fit("← 最近 60 秒                          现在 →", half)
-            ),
-            Style::Muted,
-        ));
-        rows.push(line(
-            format!(
-                "交换空间  {} / {}   {}",
-                bytes(data.swap_used as f64),
-                bytes(data.swap_total as f64),
-                bar(percent(data.swap_used, data.swap_total), 18)
-            ),
-            Style::Purple,
         ));
         rows.push(line("逻辑处理器", Style::Header));
         let columns = (width / 24).max(1);
@@ -446,6 +495,43 @@ impl App {
             rows.push(line(text, Style::Accent));
         }
         rows.push(line("", Style::Normal));
+        anchors.push(('m', rows.len()));
+        sections.push((rows.len(), "内存 · RAM"));
+        rows.push(line(
+            format!("使用率  {mem:.1}%  {}", bar(mem, 24)),
+            Style::Purple,
+        ));
+        rows.push(line(
+            format!(
+                "已用 {} / {}    可用 {}",
+                bytes(data.memory_used as f64),
+                bytes(data.memory_total as f64),
+                bytes(data.memory_total.saturating_sub(data.memory_used) as f64)
+            ),
+            Style::Normal,
+        ));
+        rows.push(line("0–100%", Style::Muted));
+        rows.extend(
+            chart(&self.history.buckets("memory", data.at, width), 100.0, 4)
+                .into_iter()
+                .map(|text| line(text, Style::Purple)),
+        );
+        rows.push(line(
+            format!("{}现在", fit("← 最近 60 秒", width.saturating_sub(4))),
+            Style::Muted,
+        ));
+        rows.push(line(
+            format!(
+                "交换空间  {} / {}   {}",
+                bytes(data.swap_used as f64),
+                bytes(data.swap_total as f64),
+                bar(percent(data.swap_used, data.swap_total), 18)
+            ),
+            Style::Normal,
+        ));
+        rows.push(line("", Style::Normal));
+        anchors.push(('n', rows.len()));
+        sections.push((rows.len(), "网络"));
         rows.push(line(
             format!(
                 "网络  ↓ {}   ↑ {}  (所有接口合计)",
@@ -462,9 +548,9 @@ impl App {
             .flatten()
             .copied()
             .fold(1024.0f64, f64::max);
-        for (rx, tx) in chart(&rx, maximum, 2)
+        for (rx, tx) in chart(&rx, maximum, 3)
             .into_iter()
-            .zip(chart(&tx, maximum, 2))
+            .zip(chart(&tx, maximum, 3))
         {
             rows.push(line(format!("{rx} │ {tx}"), Style::Accent));
         }
@@ -474,7 +560,7 @@ impl App {
         ));
         rows.push(line("", Style::Normal));
         anchors.push(('g', rows.len()));
-        rows.push(line("GPU · 图形处理器", Style::Header));
+        sections.push((rows.len(), "GPU · 图形处理器"));
         if data.gpus.is_empty() {
             rows.push(line("暂无 GPU 数据", Style::Muted));
         }
@@ -509,14 +595,14 @@ impl App {
                     .history
                     .buckets(&format!("gpu:{}", gpu.id), data.at, width),
                 100.0,
-                2,
+                3,
             ) {
                 rows.push(line(text, Style::Purple));
             }
         }
         rows.push(line("", Style::Normal));
         anchors.push(('d', rows.len()));
-        rows.push(line("磁盘 · 容量 / 空闲空间 / I/O", Style::Header));
+        sections.push((rows.len(), "磁盘 · 容量与 I/O"));
         if data.disks.is_empty() {
             rows.push(line("未发现可读取的磁盘分区", Style::Muted));
         }
@@ -550,7 +636,7 @@ impl App {
                 .history
                 .buckets(&format!("disk:{}", disk.id), data.at, width);
             let max = points.iter().flatten().copied().fold(1024.0, f64::max);
-            for text in chart(&points, max, 2) {
+            for text in chart(&points, max, 3) {
                 rows.push(line(text, Style::Accent));
             }
             rows.push(line(
@@ -560,7 +646,7 @@ impl App {
         }
         rows.push(line("", Style::Normal));
         anchors.push(('h', rows.len()));
-        rows.push(line("SMART · 物理磁盘    R 刷新", Style::Header));
+        sections.push((rows.len(), "SMART · 物理磁盘    R 刷新"));
         if data.smart.loading {
             rows.push(line("正在读取 SMART…", Style::Muted));
         }
@@ -633,10 +719,7 @@ impl App {
         }
         rows.push(line("", Style::Normal));
         anchors.push(('s', rows.len()));
-        rows.push(line(
-            "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇",
-            Style::Header,
-        ));
+        sections.push((rows.len(), "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇"));
         if data.sensors.is_empty() {
             rows.push(line("暂无传感器数据", Style::Muted));
         }
@@ -673,7 +756,7 @@ impl App {
         for note in &data.notes {
             rows.push(line(note, Style::Warning));
         }
-        (rows, anchors)
+        frame_resources(rows, sections, anchors, outer_width)
     }
 
     pub fn render(&mut self, width: usize, height: usize) -> Vec<Line> {
@@ -729,10 +812,10 @@ impl App {
                 ),
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
                 line(
-                    "资源: c CPU / g GPU / d 磁盘 / h SMART / s 传感器",
+                    "资源: c CPU / m 内存 / n 网络 / g GPU / d 磁盘",
                     Style::Normal,
                 ),
-                line("资源: R 刷新 SMART", Style::Normal),
+                line("资源: h SMART / s 传感器 / R 刷新 SMART", Style::Normal),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
             ]);
@@ -864,7 +947,7 @@ impl App {
                 if self.tab == 0 {
                     "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出"
                 } else {
-                    "↑↓滚动 c CPU g GPU d磁盘 h SMART s传感器 R刷新 | ?帮助 q退出"
+                    "↑↓滚动 c/m/n/g/d/h/s跳转 R刷新SMART | ?帮助 q退出"
                 },
                 Style::Accent,
             ));
@@ -960,7 +1043,16 @@ mod tests {
     #[test]
     fn chart_distinguishes_zero_and_unavailable() {
         let rows = chart(&[None, Some(0.0), Some(100.0)], 100.0, 2);
-        assert_eq!(rows[0], "  █");
-        assert_eq!(rows[1], " ·█");
+        assert!(rows.iter().all(|row| row.starts_with(' ')));
+        assert_ne!(rows[1].chars().nth(1), Some(' '));
+        assert_ne!(rows[0].chars().nth(2), Some(' '));
+    }
+
+    #[test]
+    fn steep_lines_are_connected_but_missing_columns_stay_blank() {
+        let slope = chart(&[Some(0.0), Some(100.0)], 100.0, 5);
+        assert!(slope.iter().all(|row| !row.trim().is_empty()));
+        let gap = chart(&[Some(0.0), None, Some(100.0)], 100.0, 5);
+        assert!(gap.iter().all(|row| row.chars().nth(1) == Some(' ')));
     }
 }

@@ -101,12 +101,37 @@ pub fn speed(value: Option<f64>) -> String {
         .unwrap_or_else(|| "N/A".into())
 }
 
-#[derive(Default)]
 pub struct History {
     series: HashMap<String, VecDeque<(Instant, Option<f64>)>>,
+    max_gap: Duration,
+    interrupted: bool,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(1))
+    }
 }
 
 impl History {
+    pub fn new(interval: Duration) -> Self {
+        let mut history = Self {
+            series: HashMap::new(),
+            max_gap: Duration::ZERO,
+            interrupted: false,
+        };
+        history.set_interval(interval);
+        history
+    }
+
+    pub fn set_interval(&mut self, interval: Duration) {
+        self.max_gap = interval.mul_f64(2.5) + Duration::from_millis(250);
+    }
+
+    pub fn interrupt(&mut self) {
+        self.interrupted = true;
+    }
+
     pub fn update(&mut self, snapshot: &Snapshot) {
         let mut values = vec![
             ("cpu".into(), Some(snapshot.cpu)),
@@ -133,7 +158,14 @@ impl History {
             .retain(|key, _| values.iter().any(|(k, _)| k == key));
         for (key, value) in values {
             let points = self.series.entry(key).or_default();
-            points.push_back((snapshot.at, value));
+            if self.interrupted
+                || points.back().is_some_and(|(at, _)| {
+                    snapshot.at.saturating_duration_since(*at) > self.max_gap
+                })
+            {
+                points.push_back((snapshot.at, None));
+            }
+            points.push_back((snapshot.at, value.filter(|value| value.is_finite())));
             while points
                 .front()
                 .is_some_and(|(at, _)| snapshot.at.duration_since(*at).as_secs_f64() > 60.0)
@@ -141,25 +173,45 @@ impl History {
                 points.pop_front();
             }
         }
+        self.interrupted = false;
     }
 
-    // Resample by elapsed time. Empty buckets remain blank, including pauses.
+    // Interpolate only between nearby, valid measurements. Do not extrapolate into the past,
+    // connect across explicit breaks, or turn driver failures into artificial zero readings.
     pub fn buckets(&self, key: &str, end: Instant, width: usize) -> Vec<Option<f64>> {
         let mut result: Vec<Option<f64>> = vec![None; width];
         if width == 0 {
             return result;
         }
         if let Some(points) = self.series.get(key) {
+            let mut previous: Option<(Instant, f64, f64)> = None;
             for &(at, value) in points {
                 let age = end.saturating_duration_since(at).as_secs_f64();
                 if age > 60.0 {
+                    previous = None;
                     continue;
                 }
-                let position = ((1.0 - age / 60.0) * width as f64) as usize;
-                let slot = &mut result[position.min(width - 1)];
-                if let Some(value) = value {
-                    *slot = Some(slot.map_or(value, |old| old.max(value)));
+                let Some(value) = value.filter(|value| value.is_finite()) else {
+                    previous = None;
+                    continue;
+                };
+                let x = (1.0 - age / 60.0) * (width - 1) as f64;
+                if let Some((before, left, first)) = previous
+                    && at.saturating_duration_since(before) <= self.max_gap
+                    && x > left
+                {
+                    let start = left.ceil() as usize;
+                    let finish = (x.floor() as usize).min(width - 1);
+                    for (column, slot) in result.iter_mut().enumerate().take(finish + 1).skip(start)
+                    {
+                        let interpolated =
+                            first + (value - first) * (column as f64 - left) / (x - left);
+                        *slot = Some(slot.map_or(interpolated, |old| old.max(interpolated)));
+                    }
                 }
+                let slot = &mut result[(x.round() as usize).min(width - 1)];
+                *slot = Some(slot.map_or(value, |old| old.max(value)));
+                previous = Some((at, x, value));
             }
         }
         result
@@ -190,5 +242,71 @@ mod tests {
         assert_eq!(columns[59], Some(75.0));
         assert_eq!(columns[30], None);
         assert!(columns.iter().flatten().any(|v| *v == 25.0));
+    }
+
+    #[test]
+    fn connects_measurements_without_filling_unobserved_history() {
+        let now = Instant::now();
+        let mut history = History::new(Duration::from_secs(5));
+        history.series.insert(
+            "cpu".into(),
+            VecDeque::from([
+                (now - Duration::from_secs(4), Some(20.0)),
+                (now, Some(60.0)),
+            ]),
+        );
+        let columns = history.buckets("cpu", now, 61);
+        assert_eq!(columns[55], None);
+        assert!((columns[58].unwrap() - 40.0).abs() < 0.001);
+        assert!(columns[56..].iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn missing_reading_breaks_the_line() {
+        let now = Instant::now();
+        let mut history = History::new(Duration::from_secs(5));
+        history.series.insert(
+            "gpu".into(),
+            VecDeque::from([
+                (now - Duration::from_secs(4), Some(20.0)),
+                (now - Duration::from_secs(2), None),
+                (now, Some(60.0)),
+            ]),
+        );
+        let columns = history.buckets("gpu", now, 61);
+        assert_eq!(columns[58], None);
+        assert_eq!(columns[59], None);
+        assert_eq!(columns[60], Some(60.0));
+    }
+
+    #[test]
+    fn resuming_after_a_short_pause_does_not_connect_samples() {
+        let now = Instant::now();
+        let mut data = Snapshot {
+            at: now - Duration::from_secs(4),
+            cpu: 20.0,
+            cores: vec![20.0],
+            memory_used: 1,
+            memory_total: 100,
+            swap_used: 0,
+            swap_total: 0,
+            recv: None,
+            sent: None,
+            processes: Vec::new(),
+            disks: Vec::new(),
+            gpus: Vec::new(),
+            sensors: Vec::new(),
+            notes: Vec::new(),
+            smart: crate::smart::State::default(),
+        };
+        let mut history = History::new(Duration::from_secs(5));
+        history.update(&data);
+        history.interrupt();
+        data.at = now;
+        data.cpu = 60.0;
+        history.update(&data);
+        let columns = history.buckets("cpu", now, 61);
+        assert_eq!(columns[58], None);
+        assert_eq!(columns[60], Some(60.0));
     }
 }
