@@ -60,7 +60,9 @@ try {
             try { $source.CopyTo($output) } finally { $output.Dispose() }
         } finally { $source.Dispose() }
         if ([IO.File]::Exists($destination)) {
-            [IO.File]::Replace($staged, $destination, (Join-Path $work 'previous.exe'))
+            $backup = Join-Path $InstallDir ".ltaskmgr-$([Guid]::NewGuid().ToString('N')).bak"
+            [IO.File]::Replace($staged, $destination, $backup)
+            [IO.File]::Delete($backup)
         } else {
             [IO.File]::Move($staged, $destination)
         }
