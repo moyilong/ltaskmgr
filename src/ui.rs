@@ -5,6 +5,7 @@ use crate::{
 };
 use std::{
     cmp::Ordering,
+    collections::HashSet,
     io::{self, Write},
     time::Duration,
 };
@@ -218,6 +219,11 @@ pub struct App {
     pub disk_scroll: usize,
     pub system_scroll: usize,
     pub bus_scroll: usize,
+    bus_selected: Option<String>,
+    bus_collapsed: HashSet<String>,
+    bus_query: String,
+    bus_searching: bool,
+    bus_focus_pending: bool,
     pub paused: bool,
     pub interval: Duration,
     pub pending: Option<Pending>,
@@ -225,7 +231,20 @@ pub struct App {
     pub help: bool,
 }
 
-fn bus_tree(state: &ltaskmgr_monitor::buses::State, width: usize) -> Vec<Line> {
+#[derive(Default)]
+struct BusTree {
+    rows: Vec<Line>,
+    // Device IDs and their title row offsets, including the panel's top border.
+    nodes: Vec<(String, usize)>,
+}
+
+fn bus_tree(
+    state: &ltaskmgr_monitor::buses::State,
+    width: usize,
+    collapsed: &HashSet<String>,
+    query: &str,
+    selected: Option<&str>,
+) -> BusTree {
     use std::collections::{HashMap, HashSet};
     fn append(rows: &mut Vec<Line>, prefix: &str, text: &str, width: usize, style: Style) {
         let prefix = if prefix.width() > width / 2 {
@@ -247,12 +266,16 @@ fn bus_tree(state: &ltaskmgr_monitor::buses::State, width: usize) -> Vec<Line> {
         rows.push(line(row, style));
     }
     let mut rows = Vec::new();
+    let mut visible_nodes = Vec::new();
     if let Some(error) = &state.error {
         append(&mut rows, "", error, width, Style::Warning);
     }
     if state.devices.is_empty() {
         rows.push(line("暂无总线设备", Style::Muted));
-        return rows;
+        return BusTree {
+            rows,
+            nodes: visible_nodes,
+        };
     }
     rows.push(line("设备", Style::Header));
     let indexes: HashMap<_, _> = state
@@ -261,8 +284,61 @@ fn bus_tree(state: &ltaskmgr_monitor::buses::State, width: usize) -> Vec<Line> {
         .enumerate()
         .map(|(i, d)| (d.id.as_str(), i))
         .collect();
+    let query = query.trim().to_lowercase();
+    let mut allowed = HashSet::new();
+    let mut matches = 0;
+    for (i, device) in state.devices.iter().enumerate() {
+        let haystack = format!(
+            "{} {} {} {} {} {} {} {} {}",
+            device.name,
+            device.id,
+            device.model.as_deref().unwrap_or_default(),
+            device.hardware_id.as_deref().unwrap_or_default(),
+            device.driver.as_deref().unwrap_or_default(),
+            device.bus,
+            device.device_type.as_deref().unwrap_or_default(),
+            device
+                .pcie_current
+                .as_ref()
+                .map(|l| l.label())
+                .unwrap_or_default(),
+            device
+                .pcie_maximum
+                .as_ref()
+                .map(|l| l.label())
+                .unwrap_or_default()
+        );
+        if query.is_empty() || haystack.to_lowercase().contains(&query) {
+            matches += 1;
+            let mut ancestor = Some(i);
+            while let Some(index) = ancestor {
+                if !allowed.insert(index) {
+                    break;
+                }
+                ancestor = state.devices[index]
+                    .parent_id
+                    .as_deref()
+                    .and_then(|id| indexes.get(id).copied());
+            }
+        }
+    }
+    if !query.is_empty() {
+        if let Some(header) = rows.last_mut() {
+            *header = line(format!("设备 · 匹配 {matches} 项"), Style::Header);
+        }
+        if matches == 0 {
+            rows.push(line("未找到匹配设备", Style::Muted));
+            return BusTree {
+                rows,
+                nodes: visible_nodes,
+            };
+        }
+    }
     let mut children: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
     for (i, device) in state.devices.iter().enumerate() {
+        if !allowed.contains(&i) {
+            continue;
+        }
         let parent = device
             .parent_id
             .as_deref()
@@ -277,26 +353,48 @@ fn bus_tree(state: &ltaskmgr_monitor::buses::State, width: usize) -> Vec<Line> {
     let mut stack = Vec::new();
     let roots = children.get(&None).cloned().unwrap_or_default();
     for (position, i) in roots.iter().enumerate().rev() {
-        stack.push((*i, String::new(), position + 1 == roots.len()));
+        stack.push((*i, String::new(), position + 1 == roots.len(), true));
     }
-    while let Some((i, prefix, last)) = stack.pop().or_else(|| {
+    while let Some((i, prefix, last, visible)) = stack.pop().or_else(|| {
         // Orphans/cycles must not lose devices or cause unbounded recursion.
         (0..state.devices.len())
-            .find(|i| !visited.contains(i))
-            .map(|i| (i, String::new(), true))
+            .find(|i| allowed.contains(i) && !visited.contains(i))
+            .map(|i| (i, String::new(), true, true))
     }) {
         if !visited.insert(i) {
             continue;
         }
         let device = &state.devices[i];
+        let folded = query.is_empty() && collapsed.contains(&device.id);
+        let detail = format!("{prefix}{}", if last { "   " } else { "│  " });
+        if let Some(nodes) = children.get(&Some(i)) {
+            for (position, child) in nodes.iter().enumerate().rev() {
+                stack.push((
+                    *child,
+                    detail.clone(),
+                    position + 1 == nodes.len(),
+                    visible && !folded,
+                ));
+            }
+        }
+        if !visible {
+            continue;
+        }
+        visible_nodes.push((device.id.clone(), rows.len() + 1));
         append(
             &mut rows,
             &format!("{prefix}{}", if last { "└─ " } else { "├─ " }),
-            &device.name,
+            &format!("{} {}", if folded { "▸" } else { "▾" }, device.name),
             width,
-            Style::Purple,
+            if selected == Some(device.id.as_str()) {
+                Style::Selected
+            } else {
+                Style::Purple
+            },
         );
-        let detail = format!("{prefix}{}", if last { "   " } else { "│  " });
+        if folded {
+            continue;
+        }
         append(
             &mut rows,
             &detail,
@@ -356,13 +454,11 @@ fn bus_tree(state: &ltaskmgr_monitor::buses::State, width: usize) -> Vec<Line> {
                 Style::Accent,
             );
         }
-        if let Some(nodes) = children.get(&Some(i)) {
-            for (position, child) in nodes.iter().enumerate().rev() {
-                stack.push((*child, detail.clone(), position + 1 == nodes.len()));
-            }
-        }
     }
-    rows
+    BusTree {
+        rows,
+        nodes: visible_nodes,
+    }
 }
 
 impl App {
@@ -383,6 +479,11 @@ impl App {
             disk_scroll: 0,
             system_scroll: 0,
             bus_scroll: 0,
+            bus_selected: None,
+            bus_collapsed: HashSet::new(),
+            bus_query: String::new(),
+            bus_searching: false,
+            bus_focus_pending: false,
             paused: false,
             interval,
             pending: None,
@@ -397,6 +498,11 @@ impl App {
         self.history.update(&snapshot);
         self.snapshot = Some(snapshot);
         self.reconcile_selection();
+        if let Some(data) = &self.snapshot {
+            self.bus_collapsed
+                .retain(|id| data.buses.devices.iter().any(|d| &d.id == id));
+        }
+        self.reconcile_bus_selection(100);
     }
     pub fn processes(&self) -> Vec<&Process> {
         let Some(snapshot) = &self.snapshot else {
@@ -448,6 +554,153 @@ impl App {
             6 => &mut self.bus_scroll,
             _ => &mut self.system_scroll,
         }
+    }
+
+    fn bus_view(&self, width: usize) -> BusTree {
+        let Some(data) = &self.snapshot else {
+            return BusTree {
+                rows: vec![line("正在读取总线设备…", Style::Muted)],
+                nodes: Vec::new(),
+            };
+        };
+        let mut view = bus_tree(
+            &data.buses,
+            width.saturating_sub(4),
+            &self.bus_collapsed,
+            &self.bus_query,
+            self.bus_selected.as_deref(),
+        );
+        if self.bus_searching || !self.bus_query.is_empty() {
+            view.rows.insert(
+                0,
+                line(
+                    format!(
+                        "/ {}{}",
+                        self.bus_query,
+                        if self.bus_searching {
+                            "▏"
+                        } else {
+                            "  (Esc 清除)"
+                        }
+                    ),
+                    Style::Header,
+                ),
+            );
+            for (_, row) in &mut view.nodes {
+                *row += 1;
+            }
+        }
+        view
+    }
+
+    fn reconcile_bus_selection(&mut self, width: usize) {
+        let nodes = self.bus_view(width).nodes;
+        let mut candidate = self.bus_selected.clone();
+        let mut seen = HashSet::new();
+        while let Some(id) = &candidate {
+            if nodes.iter().any(|(visible, _)| visible == id) {
+                break;
+            }
+            if !seen.insert(id.clone()) {
+                candidate = None;
+                break;
+            }
+            candidate = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.buses.devices.iter().find(|d| &d.id == id))
+                .and_then(|d| d.parent_id.clone());
+        }
+        let selected = candidate.or_else(|| nodes.first().map(|(id, _)| id.clone()));
+        if self.bus_selected != selected {
+            self.bus_selected = selected;
+            self.bus_focus_pending = true;
+        }
+    }
+
+    fn bus_input(&mut self, key: Key, width: usize, height: usize) -> bool {
+        self.reconcile_bus_selection(width);
+        let nodes = self.bus_view(width).nodes;
+        let index = nodes
+            .iter()
+            .position(|(id, _)| Some(id) == self.bus_selected.as_ref())
+            .unwrap_or(0);
+        match key {
+            Key::Char('/') => {
+                self.bus_searching = true;
+                self.bus_focus_pending = true;
+            }
+            Key::Escape => {
+                self.bus_query.clear();
+                self.reconcile_bus_selection(width);
+                self.bus_focus_pending = true;
+            }
+            Key::Up | Key::Down | Key::Char('j' | 'l') | Key::Home | Key::End => {
+                let next = match key {
+                    Key::Up | Key::Char('j') => index.saturating_sub(1),
+                    Key::Down | Key::Char('l') => (index + 1).min(nodes.len().saturating_sub(1)),
+                    Key::Home => 0,
+                    _ => nodes.len().saturating_sub(1),
+                };
+                self.bus_selected = nodes.get(next).map(|(id, _)| id.clone());
+                self.bus_focus_pending = true;
+            }
+            Key::PageUp | Key::PageDown => {
+                let amount = height.saturating_sub(6).max(1);
+                self.bus_scroll = if key == Key::PageUp {
+                    self.bus_scroll.saturating_sub(amount)
+                } else {
+                    self.bus_scroll.saturating_add(amount)
+                };
+                self.bus_focus_pending = false;
+            }
+            Key::Left | Key::Right | Key::Enter => {
+                let Some(id) = self.bus_selected.clone() else {
+                    return true;
+                };
+                let searching = !self.bus_query.trim().is_empty();
+                if key == Key::Right {
+                    if (searching || !self.bus_collapsed.remove(&id))
+                        && let Some(child) = self.snapshot.as_ref().and_then(|s| {
+                            s.buses
+                                .devices
+                                .iter()
+                                .filter(|d| d.parent_id.as_deref() == Some(&id))
+                                .find(|d| nodes.iter().any(|(visible, _)| visible == &d.id))
+                        })
+                    {
+                        self.bus_selected = Some(child.id.clone());
+                    }
+                } else if key == Key::Left && (searching || self.bus_collapsed.contains(&id)) {
+                    self.bus_selected = self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.buses.devices.iter().find(|d| d.id == id))
+                        .and_then(|d| d.parent_id.clone())
+                        .filter(|parent| nodes.iter().any(|(visible, _)| visible == parent))
+                        .or(Some(id));
+                } else if searching {
+                    self.message = "搜索结果保持展开；Esc 清除搜索后可折叠".into();
+                } else if key == Key::Left || !self.bus_collapsed.remove(&id) {
+                    self.bus_collapsed.insert(id);
+                }
+                self.bus_focus_pending = true;
+            }
+            Key::Char('c' | 'e') => {
+                if !self.bus_query.trim().is_empty() {
+                    self.message = "搜索结果保持展开；Esc 清除搜索后可折叠".into();
+                } else if key == Key::Char('e') {
+                    self.bus_collapsed.clear();
+                } else if let Some(data) = &self.snapshot {
+                    self.bus_collapsed
+                        .extend(data.buses.devices.iter().map(|d| d.id.clone()));
+                }
+                self.reconcile_bus_selection(width);
+                self.bus_focus_pending = true;
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn navigate(&mut self, delta: isize) {
@@ -510,6 +763,25 @@ impl App {
             self.help = false;
             return Effect::None;
         }
+        if self.bus_searching {
+            match key {
+                Key::Escape => {
+                    self.bus_searching = false;
+                    self.bus_query.clear();
+                }
+                Key::Enter => self.bus_searching = false,
+                Key::Backspace => {
+                    self.bus_query.pop();
+                }
+                Key::Char(c) if !c.is_control() && self.bus_query.len() < 256 => {
+                    self.bus_query.push(c)
+                }
+                _ => {}
+            }
+            self.reconcile_bus_selection(width);
+            self.bus_focus_pending = true;
+            return Effect::None;
+        }
         if self.searching {
             match key {
                 Key::Escape => {
@@ -524,6 +796,9 @@ impl App {
                 _ => {}
             }
             self.reconcile_selection();
+            return Effect::None;
+        }
+        if self.tab == 6 && self.bus_input(key, width, height) {
             return Effect::None;
         }
         let page = height
@@ -1184,14 +1459,7 @@ impl App {
     }
 
     pub fn buses(&self, width: usize) -> Vec<Line> {
-        let Some(data) = &self.snapshot else {
-            return vec![line("正在读取总线设备…", Style::Muted)];
-        };
-        panel(
-            "总线 · 设备树",
-            &bus_tree(&data.buses, width.saturating_sub(4)),
-            width,
-        )
+        panel("总线 · 设备树", &self.bus_view(width).rows, width)
     }
 
     pub fn sensors(&self, width: usize) -> Vec<Line> {
@@ -1326,16 +1594,43 @@ impl App {
                     Style::Normal,
                 ),
                 line("硬盘: d 容量与 I/O / h SMART / R 刷新 SMART", Style::Normal),
+                line(
+                    "总线: ↑↓选择 ←折叠/父节点 →展开 Enter切换 /搜索",
+                    Style::Normal,
+                ),
+                line(
+                    "总线: c 全部折叠 / e 全部展开 / Esc 清除搜索",
+                    Style::Normal,
+                ),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
             ]);
+        } else if self.tab == 6 {
+            self.reconcile_bus_selection(width);
+            let view = self.bus_view(width);
+            if self.bus_focus_pending {
+                if let Some((_, row)) = view
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| Some(id) == self.bus_selected.as_ref())
+                {
+                    if *row < self.bus_scroll {
+                        self.bus_scroll = *row;
+                    } else if *row >= self.bus_scroll + body_height {
+                        self.bus_scroll = row.saturating_sub(body_height / 3);
+                    }
+                }
+                self.bus_focus_pending = false;
+            }
+            let body = panel("总线 · 设备树", &view.rows, width);
+            self.bus_scroll = self.bus_scroll.min(body.len().saturating_sub(body_height));
+            rows.extend(body.into_iter().skip(self.bus_scroll).take(body_height));
         } else if self.tab != 0 {
             let body = match self.tab {
                 1 => self.resources(width).0,
                 2 => self.sensors(width),
                 3 => self.networks(width),
                 4 => self.disks(width).0,
-                6 => self.buses(width),
                 _ => self.system_info(width),
             };
             let scroll = self.page_scroll();
@@ -1462,6 +1757,7 @@ impl App {
                     0 => "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出",
                     1 => "↑↓滚动 c/m/g跳转 Tab切换页面 | ?帮助 q退出",
                     4 => "↑↓滚动 d磁盘 h SMART R刷新SMART | ?帮助 q退出",
+                    6 => "↑↓选择 ←→折叠展开 Enter切换 /搜索 c收起 e展开 Esc清除",
                     _ => "↑↓滚动 PgUp/PgDn翻页 Home/End首尾 | ?帮助 q退出",
                 },
                 Style::Accent,
@@ -1537,7 +1833,7 @@ mod tests {
             ],
             error: None,
         };
-        let rows = bus_tree(&state, 56);
+        let rows = bus_tree(&state, 56, &HashSet::new(), "", None).rows;
         let names: Vec<_> = rows.iter().filter(|r| r.text.contains("node-")).collect();
         assert_eq!(names.len(), 5);
         let root = names
@@ -1555,11 +1851,113 @@ mod tests {
         app.input(Key::Char('7'), 100, 30);
         assert_eq!(app.tab, 6);
         app.input(Key::Down, 100, 30);
-        assert_eq!(app.bus_scroll, 1);
+        assert_eq!(app.bus_scroll, 0);
         assert_eq!(app.system_scroll, 0);
         app.input(Key::Tab, 100, 30);
         assert_eq!(app.tab, 0);
     }
+    #[test]
+    fn bus_collapse_and_search_preserve_paths_and_state_after_refresh() {
+        use ltaskmgr_monitor::buses::{Device, State};
+        let node = |id: &str, parent: Option<&str>| Device {
+            id: id.into(),
+            parent_id: parent.map(str::to_owned),
+            name: format!("node-{id}"),
+            bus: "PCI".into(),
+            ..Device::default()
+        };
+        let state = State {
+            devices: vec![
+                node("root", None),
+                node("bridge", Some("root")),
+                Device {
+                    model: Some("中文显卡".into()),
+                    driver: Some("i915".into()),
+                    ..node("gpu", Some("bridge"))
+                },
+                node("other", Some("root")),
+            ],
+            error: None,
+        };
+        let mut app = App::new(Duration::from_secs(1));
+        app.update(Snapshot {
+            at: std::time::Instant::now(),
+            cpu: 0.0,
+            cores: vec![],
+            cpu_info: Default::default(),
+            memory_modules: vec![],
+            memory_used: 0,
+            memory_total: 0,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![],
+            processes: vec![],
+            disks: vec![],
+            gpus: vec![],
+            sensors: vec![],
+            notes: vec![],
+            smart: Default::default(),
+            buses: state,
+        });
+        app.input(Key::Char('7'), 100, 30);
+        app.input(Key::Char('c'), 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 1);
+        assert_eq!(app.bus_selected.as_deref(), Some("root"));
+        app.input(Key::Right, 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 3);
+        app.input(Key::Right, 100, 30);
+        assert_eq!(app.bus_selected.as_deref(), Some("bridge"));
+        app.input(Key::Enter, 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 4);
+        app.input(Key::Left, 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 3);
+        let collapsed = app.bus_collapsed.clone();
+        app.input(Key::Char('/'), 100, 30);
+        for c in "中文".chars() {
+            app.input(Key::Char(c), 100, 30);
+        }
+        let filtered: Vec<_> = app
+            .bus_view(100)
+            .nodes
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(filtered, ["root", "bridge", "gpu"]);
+        assert_eq!(app.bus_collapsed, collapsed);
+        app.input(Key::Enter, 100, 30);
+        app.input(Key::End, 100, 30);
+        assert_eq!(app.bus_selected.as_deref(), Some("gpu"));
+        app.render(100, 20);
+        app.input(Key::Escape, 100, 30);
+        assert_eq!(app.bus_selected.as_deref(), Some("bridge"));
+        assert_eq!(app.bus_collapsed, collapsed);
+        assert_eq!(app.bus_view(100).nodes.len(), 3);
+        let mut refreshed = app.snapshot.clone().unwrap();
+        refreshed.buses.devices.reverse();
+        app.update(refreshed);
+        assert_eq!(app.bus_selected.as_deref(), Some("bridge"));
+        assert_eq!(app.bus_collapsed, collapsed);
+        app.input(Key::Char('/'), 100, 30);
+        for c in "I915".chars() {
+            app.input(Key::Char(c), 100, 30);
+        }
+        assert_eq!(app.bus_view(100).nodes.len(), 3);
+        app.input(Key::Char('x'), 100, 30);
+        assert!(app.bus_view(100).nodes.is_empty());
+        assert!(
+            app.bus_view(100)
+                .rows
+                .iter()
+                .any(|r| r.text.contains("未找到"))
+        );
+        app.input(Key::Backspace, 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 3);
+        app.input(Key::Escape, 100, 30);
+        app.input(Key::Char('e'), 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 4);
+        assert!(app.bus_collapsed.is_empty());
+    }
+
     #[test]
     fn small_terminal_and_search_accept_unicode() {
         let mut app = App::new(Duration::from_secs(1));

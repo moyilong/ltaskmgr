@@ -15,6 +15,8 @@ pub enum Key {
     Backspace,
     Up,
     Down,
+    Left,
+    Right,
     PageUp,
     PageDown,
     Home,
@@ -182,6 +184,8 @@ mod platform {
                     return Ok(match sequence.as_slice() {
                         b"A" => Some(Key::Up),
                         b"B" => Some(Key::Down),
+                        b"C" => Some(Key::Right),
+                        b"D" => Some(Key::Left),
                         b"H" | b"1~" => Some(Key::Home),
                         b"F" | b"4~" => Some(Key::End),
                         b"5~" => Some(Key::PageUp),
@@ -339,6 +343,8 @@ mod platform {
                 let mapped = match key.wVirtualKeyCode {
                     0x26 => Key::Up,
                     0x28 => Key::Down,
+                    0x25 => Key::Left,
+                    0x27 => Key::Right,
                     0x21 => Key::PageUp,
                     0x22 => Key::PageDown,
                     0x24 => Key::Home,
