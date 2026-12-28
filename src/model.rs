@@ -37,6 +37,7 @@ pub struct Gpu {
     pub usage: Option<f64>,
     pub used: Option<u64>,
     pub total: Option<u64>,
+    pub temperature: Option<f64>,
 }
 
 #[derive(Clone, Debug)]

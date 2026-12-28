@@ -1,5 +1,5 @@
 use crate::{
-    hardware,
+    gpu_temperature, hardware,
     model::{Disk, Gpu, Identity, Process, Sensor, Snapshot, rate},
 };
 use std::{
@@ -181,7 +181,8 @@ impl Collector {
                 (Some(rate(recv, 0, elapsed)), Some(rate(sent, 0, elapsed)))
             })
             .unwrap_or((None, None));
-        let gpus = self
+        let temperatures = gpu_temperature::read();
+        let gpus: Vec<Gpu> = self
             .gpus
             .as_ref()
             .map(|gpus| {
@@ -195,6 +196,7 @@ impl Collector {
                             .map(|v| (v as f64).clamp(0.0, 100.0)),
                         used: g.used_memory(),
                         total: g.total_memory(),
+                        temperature: temperatures.get(&g.pci().to_string()).copied(),
                     })
                     .collect()
             })
@@ -217,6 +219,15 @@ impl Collector {
                 })
             }));
         }
+        sensors.extend(gpus.iter().filter_map(|gpu| {
+            Some(Sensor {
+                name: gpu.name.clone(),
+                kind: "温度",
+                value: gpu.temperature?,
+                unit: "°C",
+                limit: None,
+            })
+        }));
         self.previous = now;
         Snapshot {
             at: now,

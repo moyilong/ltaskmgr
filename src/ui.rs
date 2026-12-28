@@ -472,13 +472,19 @@ impl App {
         anchors.push(('g', rows.len()));
         rows.push(line("GPU · 图形处理器", Style::Header));
         if data.gpus.is_empty() {
-            rows.push(line(
-                "没有可读取的 GPU。驱动未导出的指标显示 N/A。",
-                Style::Muted,
-            ));
+            rows.push(line("暂无 GPU 数据", Style::Muted));
         }
         for gpu in &data.gpus {
             rows.push(line(format!("{}  [{}]", gpu.name, gpu.id), Style::Purple));
+            rows.push(line(
+                format!(
+                    "温度 {}",
+                    gpu.temperature
+                        .map(|value| format!("{value:.1} °C"))
+                        .unwrap_or_else(|| "N/A".into())
+                ),
+                Style::Normal,
+            ));
             rows.push(line(
                 format!(
                     "使用率 {}   显存 {} / {}",
@@ -548,10 +554,6 @@ impl App {
                 Style::Muted,
             ));
         }
-        rows.push(line(
-            "分区和设备统计可能重叠；磁盘活动率目前仅 Linux 提供。",
-            Style::Muted,
-        ));
         rows.push(line("", Style::Normal));
         anchors.push(('s', rows.len()));
         rows.push(line(
@@ -559,7 +561,7 @@ impl App {
             Style::Header,
         ));
         if data.sensors.is_empty() {
-            rows.push(line("系统没有提供可读取的硬件传感器。", Style::Muted));
+            rows.push(line("暂无传感器数据", Style::Muted));
         }
         for sensor in &data.sensors {
             let exceeded = sensor.limit.is_some_and(|limit| sensor.value >= limit);
@@ -591,10 +593,6 @@ impl App {
                 },
             ));
         }
-        rows.push(line(
-            "电压/电流：Linux hwmon；Windows/macOS 仅显示系统实际导出的温度。",
-            Style::Muted,
-        ));
         for note in &data.notes {
             rows.push(line(note, Style::Warning));
         }
@@ -611,10 +609,9 @@ impl App {
         let mut rows = vec![
             line(
                 format!(
-                    "LTaskMgr  任务管理器   {}   {}   {:.1}s",
+                    "LTaskMgr  任务管理器   {}   {}",
                     std::env::consts::OS,
                     if self.paused { "已暂停" } else { "实时" },
-                    self.interval.as_secs_f64()
                 ),
                 Style::Header,
             ),
@@ -655,10 +652,6 @@ impl App {
                 ),
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
                 line("资源: c CPU / g GPU / d 磁盘 / s 传感器", Style::Normal),
-                line(
-                    "Windows 仅支持 k 强制结束；Unix 支持上述信号。",
-                    Style::Muted,
-                ),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
             ]);
@@ -774,11 +767,10 @@ impl App {
             } else if let Some(s) = &self.snapshot {
                 if self.message == "正在建立采样基线…" {
                     format!(
-                        "CPU {:.1}% · 内存 {:.1}% · {} 进程 · {:.1}s 前采样",
+                        "CPU {:.1}% · 内存 {:.1}% · {} 进程",
                         s.cpu,
                         percent(s.memory_used, s.memory_total),
                         s.processes.len(),
-                        s.at.elapsed().as_secs_f64()
                     )
                 } else {
                     self.message.clone()

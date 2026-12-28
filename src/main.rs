@@ -1,4 +1,5 @@
 mod collector;
+mod gpu_temperature;
 mod hardware;
 mod model;
 mod terminal;
