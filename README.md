@@ -129,6 +129,8 @@ SMART 使用各平台原生接口，不再依赖 libatasmart、smartctl 或 nvme
 - Windows：通过 `DeviceIoControl` 查询物理磁盘；SATA 使用 ATA PASS-THROUGH，失败时尝试 SCSI/SAT 直通，NVMe 使用存储协议属性查询。
 - macOS：通过 IOKit SMART 插件读取。编译时使用 Xcode/Command Line Tools 的 SDK 声明，不猜测私有接口布局。ATA 接口和 NVMe 接口分别按 SDK 中的头文件启用；标准 SDK 未提供 NVMe SMART 头文件时，NVMe 健康日志不可用。驱动未导出接口的设备保留读取错误与未知状态。
 
+macOS 会沿磁盘的 IOKit 父节点继续查找 SMART 插件，不在第一个存储节点停止。读取失败时区分构建 SDK 缺少头文件、插件创建失败、接口查询失败和日志读取失败，并保留系统错误码。`NVMe SMART backend unavailable: build SDK lacks NVMeSMARTLib.h` 表示此构建没有编入 NVMe 后端，不能据此判断磁盘不支持 SMART；提升运行权限也不会启用缺失的后端。
+
 Windows 通常需要以管理员身份启动，Linux/macOS 通常需要 root 或适当设备访问权限。USB 转接盒、RAID 和部分控制器能否透传 SMART，取决于所用后端和设备支持。Linux 枚举物理 ATA/SCSI 块设备与 NVMe 控制器，不把分区重复显示为磁盘；NVMe 每个控制器读取一次健康日志。
 
 程序仅执行只读扫描与查询，不启用 SMART、不启动自检、不修改磁盘设置。SMART 使用独立后台任务并缓存结果，自动更新和按 R 更新均不会阻塞普通系统采集。Linux NVMe/ATA 与 Windows ATA/SAT 命令设置 2 秒超时；Windows 存储属性查询与 macOS IOKit 调用遵循系统超时。原生调用不能像子进程一样强制终止，销毁采集器会等待当前调用返回。非交互快照最多额外等待 10 秒获取结果，查询未完成时显示读取状态。

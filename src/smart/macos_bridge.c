@@ -23,7 +23,8 @@ typedef struct {
   uint8_t identify[512], data[512], thresholds[512];
 } SmartRecord;
 _Static_assert(sizeof(SmartRecord) == 2388, "Rust/C SMART record size");
-_Static_assert(offsetof(SmartRecord, identify) == 852, "Rust/C IDENTIFY offset");
+_Static_assert(offsetof(SmartRecord, identify) == 852,
+               "Rust/C IDENTIFY offset");
 _Static_assert(offsetof(SmartRecord, data) == 1364, "Rust/C SMART data offset");
 typedef void (*record_callback)(const SmartRecord *, void *);
 typedef int32_t (*stop_callback)(void *);
@@ -74,13 +75,25 @@ static int read_ata(io_service_t service, SmartRecord *record) {
   IOReturn result = IOCreatePlugInInterfaceForService(
       service, kIOATASMARTUserClientTypeID, kIOCFPlugInInterfaceID, &plugin,
       &score);
-  if (result != kIOReturnSuccess || !plugin)
+  if (result != kIOReturnSuccess || !plugin) {
+    snprintf(record->error, sizeof(record->error),
+             "IOKit ATA CreatePlugIn failed (0x%08x)%s", (unsigned)result,
+             result == kIOReturnNotPrivileged ? ": permission denied" : "");
+    if (plugin)
+      IODestroyPlugInInterface(plugin);
     return 0;
+  }
   HRESULT hr = (*plugin)->QueryInterface(
       plugin, CFUUIDGetUUIDBytes(kIOATASMARTInterfaceID), (LPVOID *)&smart);
   IODestroyPlugInInterface(plugin);
-  if (hr || !smart)
+  if (hr || !smart) {
+    snprintf(record->error, sizeof(record->error),
+             "IOKit ATA QueryInterface failed (0x%08x)", (unsigned)hr);
+    if (smart)
+      (*smart)->Release(smart);
     return 0;
+  }
+  record->error[0] = 0;
   record->kind = 1;
   _Alignas(8) uint8_t data[512] = {0};
   UInt32 size = sizeof(data);
@@ -111,7 +124,8 @@ static int read_ata(io_service_t service, SmartRecord *record) {
   return 1;
 #else
   (void)service;
-  (void)record;
+  snprintf(record->error, sizeof(record->error),
+           "ATA SMART backend unavailable: build SDK lacks ATASMARTLib.h");
   return 0;
 #endif
 }
@@ -124,13 +138,25 @@ static int read_nvme(io_service_t service, SmartRecord *record) {
   IOReturn result = IOCreatePlugInInterfaceForService(
       service, kIONVMeSMARTUserClientTypeID, kIOCFPlugInInterfaceID, &plugin,
       &score);
-  if (result != kIOReturnSuccess || !plugin)
+  if (result != kIOReturnSuccess || !plugin) {
+    snprintf(record->error, sizeof(record->error),
+             "IOKit NVMe CreatePlugIn failed (0x%08x)%s", (unsigned)result,
+             result == kIOReturnNotPrivileged ? ": permission denied" : "");
+    if (plugin)
+      IODestroyPlugInInterface(plugin);
     return 0;
+  }
   HRESULT hr = (*plugin)->QueryInterface(
       plugin, CFUUIDGetUUIDBytes(kIONVMeSMARTInterfaceID), (LPVOID *)&smart);
   IODestroyPlugInInterface(plugin);
-  if (hr || !smart)
+  if (hr || !smart) {
+    snprintf(record->error, sizeof(record->error),
+             "IOKit NVMe QueryInterface failed (0x%08x)", (unsigned)hr);
+    if (smart)
+      (*smart)->Release(smart);
     return 0;
+  }
+  record->error[0] = 0;
   record->kind = 2;
   _Alignas(8) uint8_t data[512] = {0};
   result = (*smart)->SMARTReadData(smart, (void *)data);
@@ -144,9 +170,31 @@ static int read_nvme(io_service_t service, SmartRecord *record) {
   return 1;
 #else
   (void)service;
-  (void)record;
+  snprintf(record->error, sizeof(record->error),
+           "NVMe SMART backend unavailable: build SDK lacks NVMeSMARTLib.h");
   return 0;
 #endif
+}
+
+/* Query every plausible ancestor: a namespace/block device may not itself
+ * expose the SMART plugin, whereas its controller does. */
+static int read_candidate(io_registry_entry_t entry, SmartRecord *record,
+                          int nvme) {
+  if (nvme) {
+    record->kind = 2;
+    return read_nvme(entry, record);
+  }
+  if (read_ata(entry, record))
+    return 1;
+  char ata_error[sizeof(record->error)];
+  memcpy(ata_error, record->error, sizeof(ata_error));
+  if (read_nvme(entry, record))
+    return 1;
+  char nvme_error[sizeof(record->error)];
+  memcpy(nvme_error, record->error, sizeof(nvme_error));
+  snprintf(record->error, sizeof(record->error), "%.120s; %.120s", ata_error,
+           nvme_error);
+  return 0;
 }
 
 int32_t ltaskmgr_macos_smart_read(record_callback callback,
@@ -179,12 +227,48 @@ int32_t ltaskmgr_macos_smart_read(record_callback callback,
     snprintf(record.path, sizeof(record.path), "/dev/%s", bsd);
     io_registry_entry_t entry = media;
     IOObjectRetain(entry);
-    io_registry_entry_t provider = 0;
+    uint64_t selected_id = 0;
+    int best_score = 0;
+    int duplicate = 0;
     for (unsigned depth = 0; depth < 64; depth++) {
-      if (property_true(entry, CFSTR("SMART Capable")) ||
-          IOObjectConformsTo(entry, "IOBlockStorageDevice")) {
-        provider = entry;
+      if (stopped(context))
         break;
+      io_name_t class_name = {0};
+      IOObjectGetClass(entry, class_name);
+      int nvme = property_true(entry, CFSTR("NVMe SMART Capable")) ||
+                 strstr(class_name, "NVMe") != NULL ||
+                 IOObjectConformsTo(entry, "IONVMeController");
+      if (nvme || property_true(entry, CFSTR("SMART Capable")) ||
+          IOObjectConformsTo(entry, "IOBlockStorageDevice")) {
+        uint64_t registry_id = 0;
+        int has_id = IORegistryEntryGetRegistryEntryID(entry, &registry_id) ==
+                     kIOReturnSuccess;
+        CFNumberRef key =
+            has_id ? CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type,
+                                    &registry_id)
+                   : NULL;
+        duplicate = key && CFSetContainsValue(seen, key);
+        if (key)
+          CFRelease(key);
+        if (duplicate)
+          break;
+
+        SmartRecord candidate = {0};
+        candidate.status = -1;
+        memcpy(candidate.path, record.path, sizeof(candidate.path));
+        memcpy(candidate.model, record.model, sizeof(candidate.model));
+        memcpy(candidate.serial, record.serial, sizeof(candidate.serial));
+        memcpy(candidate.firmware, record.firmware, sizeof(candidate.firmware));
+        characteristics(entry, &candidate);
+        int opened = read_candidate(entry, &candidate, nvme);
+        int score = candidate.data_ok ? 4 : opened ? 3 : nvme ? 2 : 1;
+        if (score > best_score) {
+          record = candidate;
+          selected_id = has_id ? registry_id : 0;
+          best_score = score;
+        }
+        if (candidate.data_ok)
+          break;
       }
       io_registry_entry_t parent = 0;
       result = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent);
@@ -194,36 +278,16 @@ int32_t ltaskmgr_macos_smart_read(record_callback callback,
         break;
       entry = parent;
     }
-    if (provider) {
-      uint64_t registry_id = 0;
-      IOReturn id_result =
-          IORegistryEntryGetRegistryEntryID(provider, &registry_id);
-      CFNumberRef key = id_result == kIOReturnSuccess
+    if (best_score && !duplicate && !stopped(context)) {
+      CFNumberRef key = selected_id
                             ? CFNumberCreate(kCFAllocatorDefault,
-                                             kCFNumberSInt64Type, &registry_id)
+                                             kCFNumberSInt64Type, &selected_id)
                             : NULL;
-      int duplicate = key && CFSetContainsValue(seen, key);
       if (key) {
         CFSetAddValue(seen, key);
         CFRelease(key);
       }
-      if (!duplicate) {
-        characteristics(provider, &record);
-        io_name_t class_name = {0};
-        IOObjectGetClass(provider, class_name);
-        if (strstr(class_name, "NVMe"))
-          record.kind = 2;
-        int opened = record.kind == 2 ? read_nvme(provider, &record)
-                                      : read_ata(provider, &record);
-        if (!opened && record.kind != 2)
-          opened = read_nvme(provider, &record);
-        if (!opened) {
-          snprintf(record.error, sizeof(record.error),
-                   "IOKit/SDK does not export a readable SMART interface for "
-                   "this device");
-        }
-        callback(&record, context);
-      }
+      callback(&record, context);
     }
     if (entry)
       IOObjectRelease(entry);
