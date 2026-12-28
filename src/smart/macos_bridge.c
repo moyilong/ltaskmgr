@@ -84,7 +84,7 @@ static int read_ata(io_service_t service, SmartRecord *record) {
   record->kind = 1;
   _Alignas(8) uint8_t data[512] = {0};
   UInt32 size = sizeof(data);
-  if ((*smart)->SMARTGetATAIdentifyData(smart, (void *)data, size, &size) ==
+  if ((*smart)->GetATAIdentifyData(smart, (void *)data, size, &size) ==
           kIOReturnSuccess &&
       size == sizeof(data)) {
     memcpy(record->identify, data, sizeof(data));
@@ -105,7 +105,7 @@ static int read_ata(io_service_t service, SmartRecord *record) {
     record->threshold_ok = 1;
   }
   Boolean exceeded = 0;
-  if ((*smart)->SMARTGetSMARTStatus(smart, &exceeded) == kIOReturnSuccess)
+  if ((*smart)->SMARTReturnStatus(smart, &exceeded) == kIOReturnSuccess)
     record->status = exceeded ? 0 : 1;
   (*smart)->Release(smart);
   return 1;
