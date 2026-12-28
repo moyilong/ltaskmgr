@@ -1492,36 +1492,44 @@ impl App {
         if cpu.features.is_empty() {
             rows.push(line("指令集 N/A", Style::Muted));
         } else {
-            let mut text = String::new();
-            let supported = cpu
-                .features
-                .iter()
-                .filter(|(_, supported)| *supported)
-                .count();
-            rows.push(line(
-                format!(
-                    "✔ 支持 {supported} 项   不支持 {} 项",
-                    cpu.features.len() - supported
-                ),
-                Style::Muted,
-            ));
-            for (name, supported) in &cpu.features {
-                let feature = if *supported {
-                    format!("✔ {name}")
+            for supported in [true, false] {
+                if !supported {
+                    rows.push(line("", Style::Normal));
+                }
+                let count = cpu
+                    .features
+                    .iter()
+                    .filter(|(_, value)| *value == supported)
+                    .count();
+                rows.push(line(
+                    format!("{} · {count} 项", if supported { "支持" } else { "不支持" }),
+                    Style::Header,
+                ));
+                let style = if supported {
+                    Style::Normal
                 } else {
-                    name.clone()
+                    Style::Muted
                 };
-                if !text.is_empty() && text.width() + feature.width() + 2 > width.saturating_sub(4)
-                {
-                    rows.push(line(std::mem::take(&mut text), Style::Normal));
+                let mut text = String::new();
+                for (name, _) in cpu.features.iter().filter(|(_, value)| *value == supported) {
+                    let feature = if supported {
+                        format!("✔ {name}")
+                    } else {
+                        name.clone()
+                    };
+                    if !text.is_empty()
+                        && text.width() + feature.width() + 2 > width.saturating_sub(4)
+                    {
+                        rows.push(line(std::mem::take(&mut text), style));
+                    }
+                    if !text.is_empty() {
+                        text.push_str("  ");
+                    }
+                    text.push_str(&feature);
                 }
                 if !text.is_empty() {
-                    text.push_str("  ");
+                    rows.push(line(text, style));
                 }
-                text.push_str(&feature);
-            }
-            if !text.is_empty() {
-                rows.push(line(text, Style::Normal));
             }
         }
         sections.push((rows.len(), "漏洞与缓解 · 操作系统报告"));
