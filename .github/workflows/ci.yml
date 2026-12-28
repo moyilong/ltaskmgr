@@ -4,6 +4,16 @@ on:
   pull_request:
 
 jobs:
+  macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+      - run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
+
   linux-arm64:
     runs-on: ubuntu-latest
     steps:

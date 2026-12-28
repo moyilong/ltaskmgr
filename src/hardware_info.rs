@@ -115,7 +115,8 @@ fn instruction_sets() -> Vec<(String, bool)> {
     {
         macro_rules! detect {
             ($($feature:tt),+ $(,)?) => {$(
-                features.push(($feature.to_uppercase(), std::arch::is_aarch64_feature_detected!($feature)));
+                let name = if $feature == "sha3" { "SHA3 / SHA512".into() } else { $feature.to_uppercase() };
+                features.push((name, std::arch::is_aarch64_feature_detected!($feature)));
             )+};
         }
         detect!(
