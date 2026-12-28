@@ -62,6 +62,18 @@ pub fn fit(text: &str, width: usize) -> String {
     output
 }
 
+fn smart_field(label: &str, value: &str, label_width: usize, width: usize) -> String {
+    if width <= 2 {
+        return fit(value, width);
+    }
+    let label_width = label_width.min(width - 3);
+    format!(
+        "{}  {}",
+        fit(label, label_width),
+        fit(value, width - label_width - 2)
+    )
+}
+
 fn bar(value: f64, width: usize) -> String {
     let filled = (value.clamp(0.0, 100.0) * width as f64 / 100.0).round() as usize;
     format!(
@@ -1219,6 +1231,15 @@ impl App {
         if let Some(message) = &data.smart.message {
             rows.push(line(message, Style::Warning));
         }
+        let label_width = data
+            .smart
+            .devices
+            .iter()
+            .flat_map(|disk| &disk.values)
+            .map(|(label, _)| label.width())
+            .max()
+            .unwrap_or(0)
+            .max("序列号".width());
         for disk in &data.smart.devices {
             let status_style = match disk.health {
                 crate::smart::Health::Passed => Style::Accent,
@@ -1230,20 +1251,36 @@ impl App {
                 Style::Purple,
             ));
             rows.push(line(
-                format!("健康：{}   序列号：{}", disk.health.label(), disk.serial),
+                smart_field("健康", disk.health.label(), label_width, width),
                 status_style,
+            ));
+            rows.push(line(
+                smart_field("序列号", &disk.serial, label_width, width),
+                Style::Normal,
             ));
             if let Some(error) = &disk.error {
                 rows.push(line(error, Style::Warning));
             }
-            for pair in disk.values.chunks(2) {
-                let left = format!("{}：{}", pair[0].0, pair[0].1);
-                let right = pair
-                    .get(1)
-                    .map(|(key, value)| format!("{key}：{value}"))
-                    .unwrap_or_default();
+            let half_width = width.saturating_sub(4) / 2;
+            let value_width = disk
+                .values
+                .iter()
+                .map(|(_, value)| value.width())
+                .max()
+                .unwrap_or(0);
+            let columns = if label_width + 2 + value_width <= half_width {
+                2
+            } else {
+                1
+            };
+            let cell_width = if columns == 2 { half_width } else { width };
+            for fields in disk.values.chunks(columns) {
                 rows.push(line(
-                    format!("{}  {}", fit(&left, width.saturating_sub(2) / 2), right),
+                    fields
+                        .iter()
+                        .map(|(label, value)| smart_field(label, value, label_width, cell_width))
+                        .collect::<Vec<_>>()
+                        .join("    "),
                     Style::Normal,
                 ));
             }
