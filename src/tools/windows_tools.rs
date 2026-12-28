@@ -69,6 +69,17 @@ impl Action {
             Self::RemoveApp(i) => format!("仅卸载当前 Windows 用户的 {}；应用数据可能丢失，可从 Microsoft Store 重新安装。不处理其他用户、系统预配包或 Win32 安装版。", APPS.get(i).map_or("未知应用", |a| a.1)),
         }
     }
+    fn requires_admin(self) -> bool {
+        matches!(
+            self,
+            Self::EnableWsl
+                | Self::InstallWsl
+                | Self::DefaultWsl2
+                | Self::InstallUbuntu
+                | Self::EnableRdp
+                | Self::DisableRdp
+        )
+    }
     fn id(self) -> Result<String, String> {
         Ok(match self {
             Self::EnableWsl => "wsl-enable".into(),
@@ -179,40 +190,136 @@ pub fn run(action: Option<Action>, stop: &AtomicBool) -> Result<Outcome, String>
         .unwrap_or_else(|| "query".into());
     #[cfg(windows)]
     {
-        let path = powershell().ok_or("未找到系统 Windows PowerShell")?;
-        let script = format!(
-            "& {{\n{}\n}} -Action '{}'",
-            include_str!("windows_tools.ps1"),
-            id
-        );
-        // A confirmed OS change must not be killed just because the page is closed.
-        let never_cancel = AtomicBool::new(false);
-        let output = super::command::command_with_timeout(
-            &path,
-            &[
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &script,
-            ],
-            if action.is_some() {
-                &never_cancel
-            } else {
-                stop
-            },
-            std::time::Duration::from_secs(if action.is_some() { 1800 } else { 60 }),
-        )?;
-        if !output.success {
-            return Err(format!("Windows 工具执行失败：{}", output.stderr.trim()));
+        let result = run_direct(&id, action.is_some(), stop);
+        if let (Some(action), Err(error)) = (action, &result)
+            && action.requires_admin()
+            && error.contains("请以管理员身份")
+        {
+            return run_elevated(&id);
         }
-        parse(&output.stdout)
+        result
     }
     #[cfg(not(windows))]
     {
         let _ = (id, stop);
         Err("此工具仅支持 Windows".into())
     }
+}
+
+#[cfg(windows)]
+fn run_direct(id: &str, changing: bool, stop: &AtomicBool) -> Result<Outcome, String> {
+    let path = powershell().ok_or("未找到系统 Windows PowerShell")?;
+    let script = format!(
+        "& {{\n{}\n}} -Action '{}'",
+        include_str!("windows_tools.ps1"),
+        id
+    );
+    // A confirmed OS change must not be killed just because the page is closed.
+    let never_cancel = AtomicBool::new(false);
+    let output = super::command::command_with_timeout(
+        &path,
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ],
+        if changing { &never_cancel } else { stop },
+        std::time::Duration::from_secs(if changing { 1800 } else { 60 }),
+    )?;
+    if !output.success {
+        return Err(format!("Windows 工具执行失败：{}", output.stderr.trim()));
+    }
+    parse(&output.stdout)
+}
+
+#[cfg(windows)]
+fn run_elevated(id: &str) -> Result<Outcome, String> {
+    let path = powershell().ok_or("未找到系统 Windows PowerShell")?;
+    let output_path =
+        std::env::temp_dir().join(format!("ltaskmgr-windows-tool-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&output_path);
+    let action = ps_quote(id);
+    let output = ps_quote(
+        output_path
+            .to_str()
+            .ok_or("Windows 临时目录路径不是有效 Unicode")?,
+    );
+    let elevated = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         try {{\n\
+         & {{\n{}\n}} -Action {} | Set-Content -LiteralPath {} -Encoding UTF8\n\
+         }} catch {{\n\
+         @{{ ok = $false; message = $_.Exception.Message }} | ConvertTo-Json -Compress | Set-Content -LiteralPath {} -Encoding UTF8\n\
+         }}",
+        include_str!("windows_tools.ps1"),
+        action,
+        output,
+        output
+    );
+    let encoded = encoded_powershell(&elevated);
+    let path_arg = ps_quote(
+        path.to_str()
+            .ok_or("Windows PowerShell 路径不是有效 Unicode")?,
+    );
+    let encoded_arg = ps_quote(&encoded);
+    let launcher = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $p = Start-Process -FilePath {} -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',{}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru\n\
+         if ($p.ExitCode -ne 0) {{ throw \"管理员操作进程退出码 $($p.ExitCode)\" }}\n\
+         if (!(Test-Path -LiteralPath {} -PathType Leaf)) {{ throw '管理员操作未返回结果；可能取消了 UAC。' }}\n\
+         Get-Content -LiteralPath {} -Raw -Encoding UTF8",
+        path_arg, encoded_arg, output, output
+    );
+    let stop = AtomicBool::new(false);
+    let output = super::command::command_with_timeout(
+        &path,
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &launcher,
+        ],
+        &stop,
+        std::time::Duration::from_secs(1800),
+    )?;
+    let _ = std::fs::remove_file(&output_path);
+    if !output.success {
+        return Err(format!("管理员权限请求失败：{}", output.stderr.trim()));
+    }
+    parse(&output.stdout)
+}
+
+#[cfg(windows)]
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(windows)]
+fn encoded_powershell(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0b0000_0011) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0b0000_1111) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0b0011_1111) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 pub enum Input {

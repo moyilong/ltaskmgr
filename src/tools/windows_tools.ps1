@@ -19,7 +19,7 @@ function Test-ToolAdministrator {
     } finally { $identity.Dispose() }
 }
 function Assert-ToolAdministrator {
-    if (!(Test-ToolAdministrator)) { throw '请以管理员身份重新运行 LTaskMgr；不会自动提权。' }
+    if (!(Test-ToolAdministrator)) { throw '请以管理员身份重新运行 LTaskMgr，或在确认后允许 UAC 提权。' }
 }
 function Get-ToolIdentityName {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
