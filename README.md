@@ -6,6 +6,7 @@ Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和
 
 - **进程管理**：名称 / PID / 用户 / 命令行搜索，CPU / 内存 / 名称 / PID 排序，结束、强制结束、暂停与恢复进程。操作前确认并重新校验 PID 和启动时间。
 - **系统资源**：CPU 和内存 60 秒曲线、每个逻辑核心进度条、GPU 使用率、显存与温度、磁盘容量与空闲空间、磁盘读写曲线、网络收发曲线，以及温度 / 电压 / 电流 / 功率 / 风扇传感器。
+- **磁盘 SMART**：在系统资源页按物理磁盘展示 SATA 属性表和 NVMe 健康日志，包括温度、通电时间、寿命用量、备用空间、介质错误、错误日志与原始属性。
 
 采样在后台线程执行；界面可独立响应输入。资源页支持滚动，不限制磁盘、GPU 或传感器数量。无权限或驱动未提供的数据会显示 `N/A` 或说明，不生成模拟读数。
 
@@ -59,8 +60,29 @@ ltaskmgr --help
 | 确认 | `y` | 执行已捕获的进程操作 |
 | 确认 | `n` / `Esc` / `Enter` | 取消（默认） |
 | 资源 | `c` / `g` / `d` / `s` | 跳到 CPU / GPU / 磁盘 / 传感器 |
+| 资源 | `h` | 跳到 SMART 物理磁盘详情 |
+| 资源 | `R` | 手动刷新 SMART |
 
 搜索和确认时，普通字母按当前输入模式处理；`Ctrl+C` 始终退出。进程选择按 PID + 启动时间保持，避免排序刷新时误操作邻近行。
+
+## SMART 设置
+
+SMART 读取需要 **smartmontools 7.0+** 的 `smartctl`，不会自动安装或提权。
+
+```sh
+# Debian / Ubuntu
+sudo apt install smartmontools
+# macOS (Homebrew)
+brew install smartmontools
+```
+
+Windows 安装 smartmontools 后，程序会查找 PATH 和常见安装目录；也可以把 `smartctl.exe` 及其运行依赖放在 `ltaskmgr.exe` 同一目录。自定义位置可通过环境变量 `LTASKMGR_SMARTCTL` 指定完整路径。
+
+Windows 通常需要以管理员身份启动，Linux/macOS 通常需要 root 或适当设备访问权限。USB 转接盒、RAID 和部分控制器能否透传 SMART，取决于 `smartctl` 和设备支持。
+
+程序仅执行只读扫描与查询，不启用 SMART、不启动自检、不修改磁盘设置。SMART 使用独立后台任务并缓存结果，自动更新和按 `R` 更新均不会阻塞普通系统采集。单条查询有超时限制。非交互快照最多额外等待 10 秒，查询未完成时显示读取状态。
+
+SATA 显示 ID、属性名、归一化当前值、最差值、阈值和原始值；原始值含义可能因厂商不同而异。NVMe 显示关键警告、已用寿命、备用空间、数据单元、介质错误与非正常关机等字段；数据单元按 NVMe 定义，每单位为 512,000 字节。未提供的数据不填零。健康状态保留设备报告，同时将已用寿命达到 100%、介质错误或相关 ATA 错误标为“注意”。
 
 ## 跨平台能力
 
@@ -70,6 +92,7 @@ ltaskmgr --help
 | GPU 使用率 / 显存 | 驱动提供时支持 | 系统计数器提供时支持 | 系统提供时支持；统一内存显存容量可能为 N/A |
 | 磁盘读写速率 | 支持 | 支持 | 支持 |
 | 磁盘活动 / 空闲时间比例 | `/proc/diskstats` | 当前 N/A | 当前 N/A |
+| SATA / NVMe SMART | smartctl 支持的设备 | smartctl 支持的设备 | smartctl 支持的设备 |
 | 温度 | hwmon；sysinfo thermal 回退 | 系统温度传感器 + WDDM GPU 温度，设备依赖 | 系统 SMC / HID 接口，设备依赖 |
 | 电压 / 电流 / 功率 / 风扇 | hwmon 导出时可用 | 当前未接入 | 当前未接入 |
 | 请求结束 / 暂停 / 恢复 | 支持，受权限限制 | 当前不支持 | 支持，受权限限制 |
@@ -100,6 +123,7 @@ src/ui.rs         两个 Tab、键盘操作、图表和布局
 src/collector.rs  跨平台采集线程与进程操作
 src/hardware.rs   Linux hwmon / diskstats
 src/gpu_temperature.rs  Windows GPU 温度
+src/smart.rs      SATA / NVMe SMART 扫描、解析与后台缓存
 src/model.rs      快照、速率与 60 秒历史
 tests/cli.rs      可执行程序冒烟测试
 ```

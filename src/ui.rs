@@ -350,7 +350,11 @@ impl App {
             Key::Char('k') if self.tab == 0 => self.ask_action(Action::Kill),
             Key::Char('p') if self.tab == 0 => self.ask_action(Action::Suspend),
             Key::Char('r') if self.tab == 0 => self.ask_action(Action::Resume),
-            Key::Char(c @ ('c' | 'g' | 'd' | 's')) if self.tab == 1 => {
+            Key::Char('R') if self.tab == 1 => {
+                self.message = "正在刷新 SMART…".into();
+                return Effect::Worker(Command::RefreshSmart);
+            }
+            Key::Char(c @ ('c' | 'g' | 'd' | 's' | 'h')) if self.tab == 1 => {
                 let (_, anchors) = self.resources(width);
                 self.resource_scroll = anchors
                     .iter()
@@ -555,6 +559,79 @@ impl App {
             ));
         }
         rows.push(line("", Style::Normal));
+        anchors.push(('h', rows.len()));
+        rows.push(line("SMART · 物理磁盘    R 刷新", Style::Header));
+        if data.smart.loading {
+            rows.push(line("正在读取 SMART…", Style::Muted));
+        }
+        if let Some(message) = &data.smart.message {
+            rows.push(line(message, Style::Warning));
+        }
+        for disk in &data.smart.devices {
+            let status_style = match disk.health {
+                crate::smart::Health::Passed => Style::Accent,
+                crate::smart::Health::Unknown => Style::Muted,
+                _ => Style::Warning,
+            };
+            rows.push(line(
+                format!("{} · {} · {}", disk.model, disk.protocol, disk.path),
+                Style::Purple,
+            ));
+            rows.push(line(
+                format!("健康：{}   序列号：{}", disk.health.label(), disk.serial),
+                status_style,
+            ));
+            if let Some(error) = &disk.error {
+                rows.push(line(error, Style::Warning));
+            }
+            for pair in disk.values.chunks(2) {
+                let left = format!("{}：{}", pair[0].0, pair[0].1);
+                let right = pair
+                    .get(1)
+                    .map(|(key, value)| format!("{key}：{value}"))
+                    .unwrap_or_default();
+                rows.push(line(
+                    format!("{}  {}", fit(&left, width.saturating_sub(2) / 2), right),
+                    Style::Normal,
+                ));
+            }
+            if !disk.attributes.is_empty() {
+                let name_width = width.saturating_sub(34).clamp(12, 34);
+                rows.push(line(
+                    format!(
+                        "{} {} {} {} {} {}",
+                        fit("ID", 3),
+                        fit("属性", name_width),
+                        fit("当前", 5),
+                        fit("最差", 5),
+                        fit("阈值", 5),
+                        "原始值"
+                    ),
+                    Style::Header,
+                ));
+                for attribute in &disk.attributes {
+                    rows.push(line(
+                        format!(
+                            "{} {} {} {} {} {}{}",
+                            fit(&attribute.id.to_string(), 3),
+                            fit(&attribute.name, name_width),
+                            fit(&attribute.value, 5),
+                            fit(&attribute.worst, 5),
+                            fit(&attribute.threshold, 5),
+                            attribute.raw,
+                            if attribute.failed { " !" } else { "" }
+                        ),
+                        if attribute.failed {
+                            Style::Warning
+                        } else {
+                            Style::Normal
+                        },
+                    ));
+                }
+            }
+            rows.push(line("", Style::Normal));
+        }
+        rows.push(line("", Style::Normal));
         anchors.push(('s', rows.len()));
         rows.push(line(
             "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇",
@@ -651,7 +728,11 @@ impl App {
                     Style::Normal,
                 ),
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
-                line("资源: c CPU / g GPU / d 磁盘 / s 传感器", Style::Normal),
+                line(
+                    "资源: c CPU / g GPU / d 磁盘 / h SMART / s 传感器",
+                    Style::Normal,
+                ),
+                line("资源: R 刷新 SMART", Style::Normal),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
             ]);
@@ -783,7 +864,7 @@ impl App {
                 if self.tab == 0 {
                     "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出"
                 } else {
-                    "↑↓/PgUp/PgDn滚动 c CPU g GPU d磁盘 s传感器 | ?帮助 q退出"
+                    "↑↓滚动 c CPU g GPU d磁盘 h SMART s传感器 R刷新 | ?帮助 q退出"
                 },
                 Style::Accent,
             ));

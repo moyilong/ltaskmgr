@@ -2,6 +2,7 @@ mod collector;
 mod gpu_temperature;
 mod hardware;
 mod model;
+mod smart;
 mod terminal;
 mod ui;
 
@@ -45,6 +46,7 @@ fn run() -> Result<(), String> {
     if snapshot_only {
         let mut collector = collector::Collector::new()?;
         std::thread::sleep(interval);
+        collector.wait_for_smart(Duration::from_secs(10));
         let mut app = ui::App::new(interval);
         app.update(collector.sample());
         println!(

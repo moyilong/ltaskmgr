@@ -9,6 +9,7 @@ license = "MIT"
 [dependencies]
 sysinfo = "=0.40.5"
 unicode-width = "0.2"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

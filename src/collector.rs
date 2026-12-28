@@ -52,6 +52,7 @@ pub struct Collector {
     previous: Instant,
     disk_busy: HashMap<String, u64>,
     notes: Vec<String>,
+    smart: crate::smart::Monitor,
 }
 
 impl Collector {
@@ -84,6 +85,7 @@ impl Collector {
             previous: Instant::now(),
             disk_busy: hardware::disk_busy_counters(),
             notes,
+            smart: crate::smart::Monitor::new(),
         })
     }
 
@@ -252,7 +254,14 @@ impl Collector {
             gpus,
             sensors,
             notes: self.notes.clone(),
+            smart: self.smart.state(),
         }
+    }
+}
+
+impl Collector {
+    pub fn wait_for_smart(&self, timeout: Duration) {
+        self.smart.wait(timeout);
     }
 }
 
@@ -353,6 +362,7 @@ fn act_native(target: &Identity, action: Action) -> Result<String, String> {
 }
 
 pub enum Command {
+    RefreshSmart,
     Interval(Duration),
     Pause(bool),
     Act(Identity, Action),
@@ -385,6 +395,7 @@ pub fn start_worker(interval: Duration) -> (Sender<Command>, Receiver<Event>) {
                 deadline.saturating_duration_since(Instant::now())
             };
             match inbox.recv_timeout(wait) {
+                Ok(Command::RefreshSmart) => collector.smart.refresh(),
                 Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Ok(Command::Interval(value)) => {
                     interval = value;

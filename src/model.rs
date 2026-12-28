@@ -65,6 +65,7 @@ pub struct Snapshot {
     pub gpus: Vec<Gpu>,
     pub sensors: Vec<Sensor>,
     pub notes: Vec<String>,
+    pub smart: crate::smart::State,
 }
 
 pub fn percent(used: u64, total: u64) -> f64 {
