@@ -1,0 +1,84 @@
+# 打包与分发
+
+发布入口是 `.github/workflows/release.yml`。推送与 `Cargo.toml` 一致的 `v版本号` tag 后，CI 构建、测试并向 GitHub Release 上传以下产物。
+
+| 渠道 | 架构 | 产物 |
+| --- | --- | --- |
+| Debian / Ubuntu | amd64、arm64 | `ltaskmgr_版本_架构.deb` |
+| Fedora / DNF | x86_64、aarch64 | `ltaskmgr-版本-1.架构.rpm` |
+| Alpine APK | x86_64、aarch64 | `ltaskmgr-版本-r0-架构.apk` |
+| Homebrew | macOS / Linux，Intel / ARM64 | `ltaskmgr.rb`，以及清单归档内的 `homebrew/Formula/ltaskmgr.rb` |
+| WinGet | Windows x64 | 清单归档内的 `winget/manifests/m/Moyilong/LTaskMgr/版本/` |
+
+这里 APK 指 Alpine Linux 软件包。Homebrew formula、WinGet 清单打包为 `ltaskmgr-v版本-packaging.tar.gz`。原有 Windows ZIP、macOS/GNU Linux tar.gz 继续提供，另增加两种架构的 musl tar.gz。`SHA256SUMS.txt` 覆盖归档、软件包和 formula。
+
+## 包内容与系统要求
+
+- DEB/RPM 安装 CLI、监控动态库、C 头文件、示例和文档；可执行文件位于 `/usr/bin/ltaskmgr`，头文件位于 `/usr/include/ltaskmgr.h`。DEB 库位于 `/usr/lib`，RPM 位于 `/usr/lib64`。
+- GNU x86_64 使用 Ubuntu 22.04 runner，声明 glibc ≥ 2.35；GNU ARM64 使用 Ubuntu 24.04 runner，声明 glibc ≥ 2.39。RPM 安装时同样检查 glibc 版本。需要更老发行版时，应在较老 glibc 构建环境重新编译。
+- APK 使用静态 musl CLI，不混入 GNU/glibc `.so`。Linux Homebrew 使用同一 musl 归档；这两个渠道提供 CLI，C ABI 开发使用 GNU 包/归档。macOS Homebrew 安装 CLI 和 dylib/头文件。
+- WinGet 使用现有 ZIP 的 portable 安装方式，创建 `ltaskmgr` 命令别名，声明 x64 VC++ 运行库依赖；监控 DLL/C 开发文件可从完整 ZIP 获取。
+- SMB/ZFS/Btrfs/mdadm 等工具依赖仍是可选项，不强制安装；程序缺少依赖时隐藏相应入口。
+
+## 本地安装
+
+以下以 0.3.0 为例，文件名替换成下载的实际版本与架构：
+
+```sh
+# Debian / Ubuntu
+sudo apt install ./ltaskmgr_0.3.0_amd64.deb
+
+# Fedora / DNF
+sudo dnf install ./ltaskmgr-0.3.0-1.x86_64.rpm
+
+# Alpine：当前 APK 未配置仓库签名，先核对 Release 的 SHA256
+sudo apk add --allow-untrusted ./ltaskmgr-0.3.0-r0-x86_64.apk
+
+ltaskmgr --help
+```
+
+CI 会分别在 Ubuntu、Fedora 和 Alpine 干净容器内安装生成的软件包，执行 `--help` / `--snapshot`，并检查 GNU 动态库与头文件的安装路径。这些检查失败时不发布 Release。
+
+## Homebrew tap
+
+生成的 formula 包含对应 Release 的真实 URL 和 SHA256。将 `homebrew/Formula/ltaskmgr.rb` 放入自己的 `homebrew-tap` 仓库的 `Formula/`，提交发布后即可用 `brew tap 所有者/tap`、`brew install 所有者/tap/ltaskmgr` 安装。
+
+在 tap 中可运行：
+
+```sh
+brew install 所有者/tap/ltaskmgr
+brew test 所有者/tap/ltaskmgr
+```
+
+CI 提供 formula 和 Ruby 语法检查；tap 仓库的创建、提交和审核属于独立的分发步骤。
+
+## WinGet 清单
+
+包标识使用 `Moyilong.LTaskMgr`。生成器校验 ZIP 内的实际 EXE 路径，计算整个 ZIP 的 SHA256，生成 version、installer、en-US locale 三份清单。CI 使用微软官方 1.6.0 JSON Schema 校验对应清单对象。
+
+```powershell
+winget validate --manifest .\winget\manifests\m\Moyilong\LTaskMgr\0.3.0
+# 启用了 LocalManifestFiles 的测试环境中：
+winget install --manifest .\winget\manifests\m\Moyilong\LTaskMgr\0.3.0
+```
+
+Release 上线后，将生成目录提交到 `microsoft/winget-pkgs`。公共仓库审核合并后，用户可通过 `winget install --id Moyilong.LTaskMgr --exact` 安装。当前工作流生成清单，不自动向公共仓库发送 PR。
+
+## 手动生成与检查
+
+PowerShell 7 可在 Linux/macOS/Windows 上运行生成脚本；本地 Windows PowerShell 5.1 也可生成与检查文件。Linux 软件包使用固定版本 nFPM v2.41.3。
+
+```powershell
+# 已完成对应 target 的 cargo release 构建后
+./scripts/package-release.ps1 -Mode Linux -Version 0.3.0 -Target x86_64-unknown-linux-gnu
+nfpm package --packager deb --config dist/packaging/nfpm-deb-amd64.json --target dist/ltaskmgr_0.3.0_amd64.deb
+nfpm package --packager rpm --config dist/packaging/nfpm-rpm-amd64.json --target dist/ltaskmgr-0.3.0-1.x86_64.rpm
+
+# 把四份 macOS/musl tar.gz 和 Windows ZIP 放进 dist 后
+./scripts/package-release.ps1 -Mode Metadata -Version 0.3.0
+
+# 独立测试：版本、SHA、ZIP 路径、架构、库归属、安装目录和非法输入
+./scripts/check-packaging.ps1
+```
+
+`-Repository owner/repo` 可调整 Release URL；`-BuildDirectory` 可指定 Linux 二进制目录；`-Artifacts` 和 `-Output` 分别指定输入归档与生成文件目录。所有生成文件放在 `dist`，测试夹具放在 `target`。包版本来自 tag，缺失或损坏的归档会导致生成失败，不填占位 SHA。

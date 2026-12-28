@@ -58,6 +58,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Check packaging generator
+        shell: pwsh
+        run: ./scripts/check-packaging.ps1
       - name: Verify Linux SMART ABI
         if: runner.os == 'Linux'
         run: |

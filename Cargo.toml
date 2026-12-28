@@ -5,6 +5,8 @@ edition = "2024"
 rust-version = "1.95"
 description = "Cross-platform terminal task and resource manager"
 license = "MIT"
+repository = "https://github.com/moyilong/ltaskmgr"
+homepage = "https://github.com/moyilong/ltaskmgr"
 
 [lib]
 name = "ltaskmgr_monitor"

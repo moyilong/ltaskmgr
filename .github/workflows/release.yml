@@ -47,6 +47,10 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
           - os: windows-latest
             target: x86_64-pc-windows-msvc
           - os: macos-15-intel
@@ -57,15 +61,21 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
       BUILD_TARGET: ${{ matrix.target }}
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
+      - name: Install musl compiler
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
+        if: ${{ !contains(matrix.target, 'musl') }}
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: Test
         run: cargo test --locked --target ${{ matrix.target }}
@@ -78,7 +88,7 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Test C ABI (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !contains(matrix.target, 'musl')
         shell: bash
         run: bash scripts/check-c-api.sh "target/$BUILD_TARGET/release"
       - name: Test C ABI (Windows)
@@ -92,10 +102,10 @@ jobs:
           set -euo pipefail
           name="ltaskmgr-${RELEASE_TAG}-${BUILD_TARGET}"
           mkdir -p "dist/$name"
-          cp "target/$BUILD_TARGET/release/ltaskmgr" README.md "dist/$name/"
+          cp "target/$BUILD_TARGET/release/ltaskmgr" README.md LICENSE "dist/$name/"
           if [[ "$BUILD_TARGET" == *apple* ]]; then
             cp "target/$BUILD_TARGET/release/libltaskmgr_monitor.dylib" "dist/$name/"
-          else
+          elif [[ "$BUILD_TARGET" != *musl ]]; then
             cp "target/$BUILD_TARGET/release/libltaskmgr_monitor.so" "dist/$name/"
           fi
           cp -R include examples docs "dist/$name/"
@@ -108,23 +118,133 @@ jobs:
           $name = "ltaskmgr-$env:RELEASE_TAG-$env:BUILD_TARGET"
           $staging = Join-Path 'dist' $name
           New-Item -ItemType Directory -Path $staging -Force | Out-Null
-          Copy-Item -LiteralPath "target/$env:BUILD_TARGET/release/ltaskmgr.exe", 'README.md' -Destination $staging
+          Copy-Item -LiteralPath "target/$env:BUILD_TARGET/release/ltaskmgr.exe", 'README.md', 'LICENSE' -Destination $staging
           Copy-Item -LiteralPath "target/$env:BUILD_TARGET/release/ltaskmgr_monitor.dll", "target/$env:BUILD_TARGET/release/ltaskmgr_monitor.dll.lib" -Destination $staging
           Copy-Item -LiteralPath 'include', 'examples', 'docs' -Destination $staging -Recurse
           Compress-Archive -LiteralPath $staging -DestinationPath "dist/$name.zip"
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Linux'
+        with:
+          go-version: stable
+          cache: false
+      - name: Install pinned nFPM
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GOBIN="$RUNNER_TEMP/nfpm-bin"
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.3
+          echo "$GOBIN" >> "$GITHUB_PATH"
+      - name: Generate Linux package specifications
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Mode Linux -Version $env:RELEASE_TAG -Target $env:BUILD_TARGET -Repository '${{ github.repository }}'
+      - name: Build Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          if [[ "$BUILD_TARGET" == x86_64-* ]]; then
+            arch=amd64; rpm_arch=x86_64; apk_arch=x86_64
+          else
+            arch=arm64; rpm_arch=aarch64; apk_arch=aarch64
+          fi
+          if [[ "$BUILD_TARGET" == *musl ]]; then
+            nfpm package --packager apk --config "dist/packaging/nfpm-apk-$arch.json" --target "dist/ltaskmgr-${version}-r0-${apk_arch}.apk"
+          else
+            nfpm package --packager deb --config "dist/packaging/nfpm-deb-$arch.json" --target "dist/ltaskmgr_${version}_${arch}.deb"
+            nfpm package --packager rpm --config "dist/packaging/nfpm-rpm-$arch.json" --target "dist/ltaskmgr-${version}-1.${rpm_arch}.rpm"
+          fi
+      - name: Install packages in clean containers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_TARGET" == *musl ]]; then
+            docker run --rm -v "$PWD/dist:/packages:ro" alpine:3.23 sh -euxc '
+              apk add --allow-untrusted /packages/*.apk
+              ltaskmgr --help
+              ltaskmgr --snapshot > /tmp/snapshot.txt
+              test -s /tmp/snapshot.txt
+            '
+          else
+            docker run --rm -v "$PWD/dist:/packages:ro" ubuntu:24.04 sh -euxc '
+              apt-get update
+              apt-get install -y /packages/*.deb
+              ltaskmgr --help
+              ltaskmgr --snapshot > /tmp/snapshot.txt
+              test -s /tmp/snapshot.txt
+              test -s /usr/lib/libltaskmgr_monitor.so
+              test -s /usr/include/ltaskmgr.h
+            '
+            docker run --rm -v "$PWD/dist:/packages:ro" fedora:latest sh -euxc '
+              dnf install -y /packages/*.rpm
+              ltaskmgr --help
+              ltaskmgr --snapshot > /tmp/snapshot.txt
+              test -s /tmp/snapshot.txt
+              test -s /usr/lib64/libltaskmgr_monitor.so
+              test -s /usr/include/ltaskmgr.h
+            '
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
+  metadata:
+    name: Generate package-manager metadata
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Generate formula and manifests from real artifacts
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Mode Metadata -Version '${{ github.ref_name }}' -Repository '${{ github.repository }}'
+      - name: Validate WinGet manifests with official schemas
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($kind in @('version', 'installer', 'defaultLocale')) {
+            $schema = Join-Path $env:RUNNER_TEMP "$kind.schema.json"
+            Invoke-WebRequest "https://aka.ms/winget-manifest.$kind.1.6.0.schema.json" -OutFile $schema
+            $json = Get-Content "dist/packaging/validation/$kind.json" -Raw
+            if (!(Test-Json -Json $json -SchemaFile $schema)) { throw "$kind manifest failed schema validation" }
+          }
+      - name: Check Ruby syntax and bundle metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -c dist/packaging/homebrew/Formula/ltaskmgr.rb
+          cp dist/packaging/homebrew/Formula/ltaskmgr.rb dist/ltaskmgr.rb
+          tar -czf "dist/ltaskmgr-${RELEASE_TAG}-packaging.tar.gz" -C dist/packaging homebrew winget
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-package-metadata
+          path: |
+            dist/*-packaging.tar.gz
+            dist/*.rb
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, metadata]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -144,11 +264,19 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin; do
             test -s "ltaskmgr-${RELEASE_TAG}-${target}.tar.gz"
           done
           test -s "ltaskmgr-${RELEASE_TAG}-x86_64-pc-windows-msvc.zip"
-          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          version="${RELEASE_TAG#v}"
+          for arch in amd64 arm64; do test -s "ltaskmgr_${version}_${arch}.deb"; done
+          for arch in x86_64 aarch64; do
+            test -s "ltaskmgr-${version}-1.${arch}.rpm"
+            test -s "ltaskmgr-${version}-r0-${arch}.apk"
+          done
+          test -s "ltaskmgr-${RELEASE_TAG}-packaging.tar.gz"
+          test -s ltaskmgr.rb
+          sha256sum *.tar.gz *.zip *.deb *.rpm *.apk *.rb > SHA256SUMS.txt
       - name: Upload assets and publish
         shell: bash
         run: |
@@ -160,5 +288,5 @@ jobs:
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes --title "$RELEASE_TAG" "${options[@]}"
           fi
-          gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt --clobber
+          gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.apk dist/*.rb dist/SHA256SUMS.txt --clobber
           gh release edit "$RELEASE_TAG" --draft=false "${options[@]}"

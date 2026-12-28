@@ -90,12 +90,15 @@ git push origin v0.3.0
 | 平台 | 架构 | 压缩格式 |
 | --- | --- | --- |
 | Linux | x86_64、aarch64 | tar.gz |
+| Alpine Linux | x86_64、aarch64 | musl tar.gz、APK |
+| Debian / Ubuntu | amd64、arm64 | DEB |
+| Fedora / DNF | x86_64、aarch64 | RPM |
 | Windows | x86_64 MSVC | zip |
 | macOS | Intel x86_64、Apple Silicon aarch64 | tar.gz |
 
-每个压缩包包含可执行文件、监控动态库、C 头文件、调用示例和文档，Windows 还包含 MSVC 导入库，名称为 ltaskmgr-v版本号-目标平台。发布前会编译运行真实 C 调用示例。所有平台成功后，CI 生成 SHA256SUMS.txt，创建 GitHub Release 草稿，上传全部文件后正式发布。带预发布版本号的 tag（如 v0.3.0-rc.1）会标记为 Pre-release，Cargo.toml 也必须使用同一版本号。失败任务可重新运行，不需要移动 tag。
+GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库、C 头文件、调用示例和文档，Windows 还包含 MSVC 导入库，名称为 ltaskmgr-v版本号-目标平台；musl 归档提供静态 CLI。发布前会编译运行真实 C 调用示例，并在干净 Linux 容器中安装验证 DEB/RPM/APK。所有平台成功后，CI 根据实际归档生成 Homebrew formula、WinGet 清单与 SHA256SUMS.txt，上传全部文件后正式发布 GitHub Release。带预发布版本号的 tag（如 v0.3.0-rc.1）会标记为 Pre-release，Cargo.toml 也必须使用同一版本号。失败任务可重新运行，不需要移动 tag。
 
-发布使用 GitHub 自动提供的 GITHUB_TOKEN；只有发布任务请求 contents: write 权限，无需配置额外 token。普通分支和 PR 继续运行原有 CI，tag 由发布工作流负责。Linux 包使用 GNU/glibc，macOS 包分别构建两种架构。
+发布使用 GitHub 自动提供的 GITHUB_TOKEN；只有发布任务请求 contents: write 权限，无需配置额外 token。普通分支和 PR 检查打包生成器，tag 工作流构建并发布包。Homebrew tap 与 WinGet 公共仓库需另外提交生成文件，详见 [打包与分发](docs/packaging.md)，包括安装命令、glibc 基线和本地验证方式。
 
 ## 快捷键
 
