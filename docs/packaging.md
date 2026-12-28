@@ -1,6 +1,6 @@
 # 打包与分发
 
-发布工作流在生成 `SHA256SUMS.txt` 后，将 GitHub Release 的同一批文件同步到 RustFS 的 `public-lfs` bucket，键前缀为 `ltaskmgr/`。工作流需要配置仓库 Secrets：`S3_ENDPOINT`（含协议的 S3 API 地址）、`S3_ACCESS_KEY` 和 `S3_ACCESS_SECRET`。同步失败会使发布任务失败；上传使用 S3 路径式寻址。
+发布工作流在生成 `SHA256SUMS.txt` 后，将 GitHub Release 的同一批文件同步到 RustFS 的 `public-lfs` bucket，键前缀为 `ltaskmgr/<tag>/`（例如 `ltaskmgr/v1.2.3/`）。上传完成后写入 `ltaskmgr/latest`，其文本内容为本次发布的 tag（例如 `v1.2.3`）。工作流需要配置仓库 Secrets：`S3_ENDPOINT`（含协议的 S3 API 地址）、`S3_ACCESS_KEY` 和 `S3_ACCESS_SECRET`。同步失败会使发布任务失败；上传使用 S3 路径式寻址。
 
 发布入口是 `.github/workflows/release.yml`。推送与 `Cargo.toml` 一致的 `v版本号` tag 后，CI 构建、测试并向 GitHub Release 上传以下产物。
 

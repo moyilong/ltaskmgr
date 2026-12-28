@@ -313,8 +313,9 @@ jobs:
           : "${S3_ENDPOINT:?S3_ENDPOINT is required}"
           aws configure set default.s3.addressing_style path
           for file in dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.apk dist/*.rb dist/install.sh dist/install.ps1 dist/SHA256SUMS.txt; do
-            aws s3 cp "$file" "s3://public-lfs/ltaskmgr/${file##*/}" --endpoint-url "$S3_ENDPOINT" --no-progress
+            aws s3 cp "$file" "s3://public-lfs/ltaskmgr/${RELEASE_TAG}/${file##*/}" --endpoint-url "$S3_ENDPOINT" --no-progress
           done
+          printf '%s\n' "$RELEASE_TAG" | aws s3 cp - s3://public-lfs/ltaskmgr/latest --endpoint-url "$S3_ENDPOINT" --no-progress --content-type text/plain
       - name: Upload assets and publish
         shell: bash
         run: |
