@@ -81,6 +81,7 @@ pub struct Snapshot {
     pub sensors: Vec<Sensor>,
     pub notes: Vec<String>,
     pub smart: crate::smart::State,
+    pub buses: crate::buses::State,
 }
 
 pub fn percent(used: u64, total: u64) -> f64 {
@@ -331,6 +332,7 @@ mod tests {
             sensors: Vec::new(),
             notes: Vec::new(),
             smart: crate::smart::State::default(),
+            buses: crate::buses::State::default(),
         };
         let mut history = History::default();
         history.update(&data);
@@ -389,6 +391,7 @@ mod tests {
             sensors: Vec::new(),
             notes: Vec::new(),
             smart: crate::smart::State::default(),
+            buses: crate::buses::State::default(),
         };
         let mut history = History::new(Duration::from_secs(5));
         history.update(&data);

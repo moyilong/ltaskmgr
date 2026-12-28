@@ -26,11 +26,14 @@ ltaskmgr --jsonl --interval 500 --count 2
 | `gpus` | GPU 身份、使用率、显存、温度、默认/独立显卡标志 |
 | `sensors` | 名称、类型、数值、单位、上限 |
 | `smart` | `loading`、状态消息、设备、健康状态、指标、ATA 属性及错误 |
+| `buses` | `devices` 设备列表、枚举错误；每个设备含 `id` / `parent_id`、名称、型号、硬件 ID、驱动、总线、类型及 PCIe 当前/最大链路 |
 | `notes` | 部分采集源不可用等诊断信息 |
 
 容量和内存以整数 bytes 输出，吞吐量为 bytes/s，网卡连接速率为 bits/s，CPU 频率为 MHz，温度为摄氏度，百分比为 0–100。字段名注明单位；内存条 `speed` 保留系统报告的带单位字符串，例如 `5200 MT/s`。不具备数据的可选值为 `null`，集合无条目时为 `[]`。部分系统状态文字沿用原有报告。传感器单位在 `unit` 中；SMART 的 `values` 和 `attributes` 保留文本、设备原始含义及已经换算的单位，不保证所有厂商的计数器可统一为数值。
 
 SMART 在后台更新，首条可能仍为 `loading: true`，无需阻塞整个采集。SMART 权限和 smartctl 配置与 TUI 一致。进程命令行、网卡地址及磁盘序列号也是采集输出的一部分。
+
+总线拓扑每 10 秒刷新一次，`id` 与 `parent_id` 用于重建设备树；父设备不可见时可将该设备作为根节点。`pcie_current` / `pcie_maximum` 为可空对象，包含 `generation`（如 4）、`width`（如 16）和 `speed_gt_per_second`（如 16）。缺失链路信息为 null，不能据此判定设备属于传统 PCI。macOS 当前未读取 PCIe 链路状态。
 
 ## 构建与 C 调用
 

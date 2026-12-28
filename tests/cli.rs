@@ -47,6 +47,7 @@ fn jsonl_stream_has_one_complete_snapshot_per_line() {
         }
         assert!(sample["cpu"]["instruction_sets"].is_array());
         assert!(sample["smart"]["loading"].is_boolean());
+        assert!(sample["buses"]["devices"].is_array());
     }
     assert!(samples[1]["timestamp_unix_ms"].as_u64() > samples[0]["timestamp_unix_ms"].as_u64());
 }

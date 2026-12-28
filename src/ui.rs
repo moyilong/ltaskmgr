@@ -217,11 +217,152 @@ pub struct App {
     pub network_scroll: usize,
     pub disk_scroll: usize,
     pub system_scroll: usize,
+    pub bus_scroll: usize,
     pub paused: bool,
     pub interval: Duration,
     pub pending: Option<Pending>,
     pub message: String,
     pub help: bool,
+}
+
+fn bus_tree(state: &ltaskmgr_monitor::buses::State, width: usize) -> Vec<Line> {
+    use std::collections::{HashMap, HashSet};
+    fn append(rows: &mut Vec<Line>, prefix: &str, text: &str, width: usize, style: Style) {
+        let prefix = if prefix.width() > width / 2 {
+            format!("{}… ", fit(prefix, width / 2))
+        } else {
+            prefix.into()
+        };
+        let mut row = prefix.clone();
+        let mut used = prefix.width();
+        for c in text.chars().filter(|c| !c.is_control()) {
+            let size = c.width().unwrap_or(0);
+            if used + size > width && used > prefix.width() {
+                rows.push(line(std::mem::replace(&mut row, prefix.clone()), style));
+                used = prefix.width();
+            }
+            row.push(c);
+            used += size;
+        }
+        rows.push(line(row, style));
+    }
+    let mut rows = Vec::new();
+    if let Some(error) = &state.error {
+        append(&mut rows, "", error, width, Style::Warning);
+    }
+    if state.devices.is_empty() {
+        rows.push(line("暂无总线设备", Style::Muted));
+        return rows;
+    }
+    rows.push(line("设备", Style::Header));
+    let indexes: HashMap<_, _> = state
+        .devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.id.as_str(), i))
+        .collect();
+    let mut children: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for (i, device) in state.devices.iter().enumerate() {
+        let parent = device
+            .parent_id
+            .as_deref()
+            .and_then(|id| indexes.get(id).copied())
+            .filter(|p| *p != i);
+        children.entry(parent).or_default().push(i);
+    }
+    for nodes in children.values_mut() {
+        nodes.sort_by(|a, b| state.devices[*a].id.cmp(&state.devices[*b].id));
+    }
+    let mut visited = HashSet::new();
+    let mut stack = Vec::new();
+    let roots = children.get(&None).cloned().unwrap_or_default();
+    for (position, i) in roots.iter().enumerate().rev() {
+        stack.push((*i, String::new(), position + 1 == roots.len()));
+    }
+    while let Some((i, prefix, last)) = stack.pop().or_else(|| {
+        // Orphans/cycles must not lose devices or cause unbounded recursion.
+        (0..state.devices.len())
+            .find(|i| !visited.contains(i))
+            .map(|i| (i, String::new(), true))
+    }) {
+        if !visited.insert(i) {
+            continue;
+        }
+        let device = &state.devices[i];
+        append(
+            &mut rows,
+            &format!("{prefix}{}", if last { "└─ " } else { "├─ " }),
+            &device.name,
+            width,
+            Style::Purple,
+        );
+        let detail = format!("{prefix}{}", if last { "   " } else { "│  " });
+        append(
+            &mut rows,
+            &detail,
+            &format!(
+                "型号：{}   类型：{} / {}",
+                device.model.as_deref().unwrap_or("N/A"),
+                device.bus,
+                device.device_type.as_deref().unwrap_or("N/A")
+            ),
+            width,
+            Style::Normal,
+        );
+        append(
+            &mut rows,
+            &detail,
+            &format!(
+                "ID：{}",
+                device.hardware_id.as_deref().unwrap_or(&device.id)
+            ),
+            width,
+            Style::Normal,
+        );
+        if device.hardware_id.is_some() {
+            append(
+                &mut rows,
+                &detail,
+                &format!("地址：{}", device.id),
+                width,
+                Style::Muted,
+            );
+        }
+        append(
+            &mut rows,
+            &detail,
+            &format!("驱动：{}", device.driver.as_deref().unwrap_or("N/A")),
+            width,
+            Style::Normal,
+        );
+        if device.pcie_current.is_some() || device.pcie_maximum.is_some() {
+            append(
+                &mut rows,
+                &detail,
+                &format!(
+                    "当前：{}   最大：{}",
+                    device
+                        .pcie_current
+                        .as_ref()
+                        .map(|l| l.label())
+                        .unwrap_or_else(|| "N/A".into()),
+                    device
+                        .pcie_maximum
+                        .as_ref()
+                        .map(|l| l.label())
+                        .unwrap_or_else(|| "N/A".into())
+                ),
+                width,
+                Style::Accent,
+            );
+        }
+        if let Some(nodes) = children.get(&Some(i)) {
+            for (position, child) in nodes.iter().enumerate().rev() {
+                stack.push((*child, detail.clone(), position + 1 == nodes.len()));
+            }
+        }
+    }
+    rows
 }
 
 impl App {
@@ -241,6 +382,7 @@ impl App {
             network_scroll: 0,
             disk_scroll: 0,
             system_scroll: 0,
+            bus_scroll: 0,
             paused: false,
             interval,
             pending: None,
@@ -303,6 +445,7 @@ impl App {
             2 => &mut self.sensor_scroll,
             3 => &mut self.network_scroll,
             4 => &mut self.disk_scroll,
+            6 => &mut self.bus_scroll,
             _ => &mut self.system_scroll,
         }
     }
@@ -388,13 +531,14 @@ impl App {
             .max(1) as isize;
         match key {
             Key::Char('q') => return Effect::Quit,
-            Key::Tab => self.tab = (self.tab + 1) % 6,
+            Key::Tab => self.tab = (self.tab + 1) % 7,
             Key::Char('1') => self.tab = 0,
             Key::Char('2') => self.tab = 1,
             Key::Char('3') => self.tab = 2,
             Key::Char('4') => self.tab = 3,
             Key::Char('5') => self.tab = 4,
             Key::Char('6') => self.tab = 5,
+            Key::Char('7') => self.tab = 6,
             Key::Char('?') => self.help = true,
             Key::Char(' ') => {
                 self.paused = !self.paused;
@@ -1039,6 +1183,17 @@ impl App {
         frame_resources(rows, sections, Vec::new(), width).0
     }
 
+    pub fn buses(&self, width: usize) -> Vec<Line> {
+        let Some(data) = &self.snapshot else {
+            return vec![line("正在读取总线设备…", Style::Muted)];
+        };
+        panel(
+            "总线 · 设备树",
+            &bus_tree(&data.buses, width.saturating_sub(4)),
+            width,
+        )
+    }
+
     pub fn sensors(&self, width: usize) -> Vec<Line> {
         let Some(data) = &self.snapshot else {
             return vec![line("正在读取传感器…", Style::Muted)];
@@ -1111,9 +1266,17 @@ impl App {
             ),
             line(
                 (if width < 80 {
-                    ["进程", "资源", "传感器", "网卡", "硬盘", "系统信息"]
+                    ["进程", "资源", "传感器", "网卡", "硬盘", "系统", "总线"]
                 } else {
-                    ["进程管理", "系统资源", "传感器", "网卡", "硬盘", "系统信息"]
+                    [
+                        "进程管理",
+                        "系统资源",
+                        "传感器",
+                        "网卡",
+                        "硬盘",
+                        "系统信息",
+                        "总线",
+                    ]
                 })
                 .iter()
                 .enumerate()
@@ -1135,7 +1298,7 @@ impl App {
             rows.extend([
                 line("快捷键 · 按任意键返回", Style::Header),
                 line(
-                    "Tab / 1–6     切换 Tab       Space 暂停/恢复刷新",
+                    "Tab / 1–7     切换 Tab       Space 暂停/恢复刷新",
                     Style::Normal,
                 ),
                 line(
@@ -1158,7 +1321,10 @@ impl App {
                 ),
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
                 line("资源: c CPU / m 内存 / g GPU", Style::Normal),
-                line("3 传感器 / 4 网卡 / 5 硬盘 / 6 系统信息", Style::Normal),
+                line(
+                    "3 传感器 / 4 网卡 / 5 硬盘 / 6 系统信息 / 7 总线",
+                    Style::Normal,
+                ),
                 line("硬盘: d 容量与 I/O / h SMART / R 刷新 SMART", Style::Normal),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
@@ -1169,6 +1335,7 @@ impl App {
                 2 => self.sensors(width),
                 3 => self.networks(width),
                 4 => self.disks(width).0,
+                6 => self.buses(width),
                 _ => self.system_info(width),
             };
             let scroll = self.page_scroll();
@@ -1343,6 +1510,55 @@ mod tests {
         assert_eq!(fit("中文abc", 5), "中文a");
         assert_eq!(fit("中", 1), " ");
         assert!(!fit("bad\x1b[31m\r\n", 20).contains('\x1b'));
+    }
+
+    #[test]
+    fn bus_tree_keeps_hierarchy_orphans_and_cycles_and_wraps_details() {
+        use ltaskmgr_monitor::buses::{Device, PcieLink, State};
+        let node = |id: &str, parent: Option<&str>| Device {
+            id: id.into(),
+            parent_id: parent.map(str::to_owned),
+            name: format!("node-{id}"),
+            model: Some("测试设备".into()),
+            bus: "PCI".into(),
+            driver: Some("driver".into()),
+            ..Device::default()
+        };
+        let state = State {
+            devices: vec![
+                node("root", None),
+                Device {
+                    pcie_current: PcieLink::from_speed(Some(16.0), Some(8)),
+                    ..node("child", Some("root"))
+                },
+                node("orphan", Some("missing")),
+                node("cycle-a", Some("cycle-b")),
+                node("cycle-b", Some("cycle-a")),
+            ],
+            error: None,
+        };
+        let rows = bus_tree(&state, 56);
+        let names: Vec<_> = rows.iter().filter(|r| r.text.contains("node-")).collect();
+        assert_eq!(names.len(), 5);
+        let root = names
+            .iter()
+            .position(|r| r.text.contains("node-root"))
+            .unwrap();
+        assert!(names[root + 1].text.contains("node-child"));
+        assert!(
+            names[root + 1].text.starts_with("│  └─ ")
+                || names[root + 1].text.starts_with("   └─ ")
+        );
+        assert!(rows.iter().all(|r| r.text.width() <= 56));
+        assert!(rows.iter().any(|r| r.text.contains("PCIe 4.0 ×8")));
+        let mut app = App::new(Duration::from_secs(1));
+        app.input(Key::Char('7'), 100, 30);
+        assert_eq!(app.tab, 6);
+        app.input(Key::Down, 100, 30);
+        assert_eq!(app.bus_scroll, 1);
+        assert_eq!(app.system_scroll, 0);
+        app.input(Key::Tab, 100, 30);
+        assert_eq!(app.tab, 0);
     }
     #[test]
     fn small_terminal_and_search_accept_unicode() {

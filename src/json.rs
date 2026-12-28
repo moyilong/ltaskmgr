@@ -95,8 +95,22 @@ pub fn snapshot(data: &Snapshot, elapsed: Duration) -> Value {
                 "error": d.error
             })).collect::<Vec<_>>()
         },
-        "notes": data.notes
+        "notes": data.notes,
+        "buses": {
+            "error": data.buses.error,
+            "devices": data.buses.devices.iter().map(|d| json!({
+                "id": d.id, "parent_id": d.parent_id, "name": d.name,
+                "model": d.model, "hardware_id": d.hardware_id,
+                "driver": d.driver, "bus": d.bus, "device_type": d.device_type,
+                "pcie_current": d.pcie_current.as_ref().map(pcie_link),
+                "pcie_maximum": d.pcie_maximum.as_ref().map(pcie_link)
+            })).collect::<Vec<_>>()
+        }
     })
+}
+
+fn pcie_link(link: &crate::buses::PcieLink) -> Value {
+    json!({"generation": link.generation, "speed_gt_per_second": link.speed_gt_per_second, "width": link.width})
 }
 
 #[cfg(test)]
@@ -139,6 +153,7 @@ mod tests {
             gpus: vec![Gpu::default()],
             notes: vec![],
             smart: Default::default(),
+            buses: Default::default(),
         };
         let text = snapshot(&data, Duration::from_millis(500)).to_string();
         assert!(!text.contains(['\n', '\0']));

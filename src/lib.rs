@@ -1,4 +1,5 @@
 //! Shared collection library and C ABI for LTaskMgr.
+pub mod buses;
 pub mod collector;
 pub mod ffi;
 #[cfg(any(target_os = "linux", test))]

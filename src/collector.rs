@@ -58,6 +58,7 @@ pub struct Collector {
     smart: crate::smart::Monitor,
     hardware: crate::hardware_info::Probe,
     oui: crate::oui::Database,
+    buses: crate::buses::Probe,
     #[cfg(target_os = "linux")]
     gpu_bus: crate::gpu_dbus::Monitor,
     #[cfg(target_os = "linux")]
@@ -100,6 +101,7 @@ impl Collector {
             smart: crate::smart::Monitor::new(),
             hardware,
             oui: crate::oui::Database::new(),
+            buses: crate::buses::Probe::new(),
             #[cfg(target_os = "linux")]
             gpu_bus: crate::gpu_dbus::Monitor::new(),
             #[cfg(target_os = "linux")]
@@ -290,6 +292,7 @@ impl Collector {
             sensors,
             notes: self.notes.clone(),
             smart: self.smart.state(),
+            buses: self.buses.sample(),
         }
     }
 }
