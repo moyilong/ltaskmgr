@@ -75,6 +75,13 @@ jobs:
         run: cargo test --locked --target ${{ matrix.target }} -- --list
       - name: Test
         run: cargo test --locked --target ${{ matrix.target }}
+      - name: Check installer (Unix)
+        if: runner.os != 'Windows'
+        run: sh scripts/check-install.sh
+      - name: Check installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-install.ps1
       - name: Verify Linux SMART ABI
         if: runner.os == 'Linux'
         shell: bash
@@ -263,6 +270,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -272,6 +280,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cp scripts/install.sh scripts/install.ps1 dist/
           cd dist
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
             test -s "ltaskmgr-${RELEASE_TAG}-${target}.tar.gz"
@@ -285,7 +294,7 @@ jobs:
           done
           test -s "ltaskmgr-${RELEASE_TAG}-packaging.tar.gz"
           test -s ltaskmgr.rb
-          sha256sum *.tar.gz *.zip *.deb *.rpm *.apk *.rb > SHA256SUMS.txt
+          sha256sum *.tar.gz *.zip *.deb *.rpm *.apk *.rb install.sh install.ps1 > SHA256SUMS.txt
       - name: Upload assets and publish
         shell: bash
         run: |
@@ -297,5 +306,5 @@ jobs:
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes --title "$RELEASE_TAG" "${options[@]}"
           fi
-          gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.apk dist/*.rb dist/SHA256SUMS.txt --clobber
+          gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.apk dist/*.rb dist/install.sh dist/install.ps1 dist/SHA256SUMS.txt --clobber
           gh release edit "$RELEASE_TAG" --draft=false "${options[@]}"

@@ -21,7 +21,41 @@
 - WinGet 使用现有 ZIP 的 portable 安装方式，创建 `ltaskmgr` 命令别名，声明 x64 VC++ 运行库依赖；监控 DLL/C 开发文件可从完整 ZIP 获取。
 - SMB/ZFS/Btrfs/mdadm 等工具依赖仍是可选项，不强制安装；程序缺少依赖时隐藏相应入口。
 
-## 本地安装
+## 安装脚本
+
+仓库提供 `scripts/install.sh`（Linux/macOS）和 `scripts/install.ps1`（Windows）。默认获取最新正式 Release，也可指定版本（包括预发布版本）。脚本只安装 CLI；Linux 使用静态 musl 归档，macOS 支持 Apple Silicon ARM64，Windows 支持 x64。C ABI 库、头文件和示例请使用完整归档或对应软件包。
+
+从仓库运行：
+
+```sh
+# Linux/macOS：默认安装到 ~/.local/bin
+sh scripts/install.sh
+sh scripts/install.sh --version 0.3.0 --install-dir "$HOME/bin"
+```
+
+```powershell
+# Windows：默认安装到 %LOCALAPPDATA%\Programs\ltaskmgr
+.\scripts\install.ps1
+.\scripts\install.ps1 -Version 0.3.0 -InstallDir "$HOME\bin"
+```
+
+下一次通过更新后的 tag 工作流发布时，Release 将同时附带安装脚本。之后可直接下载运行：
+
+```sh
+curl -fL https://github.com/moyilong/ltaskmgr/releases/latest/download/install.sh -o install.sh
+sh install.sh
+```
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/moyilong/ltaskmgr/releases/latest/download/install.ps1 -OutFile install.ps1
+.\install.ps1
+```
+
+Linux/macOS 需要 `curl`、`tar` 和 `sha256sum` 或 `shasum`；Windows 使用 PowerShell 5.1/7 与系统 .NET ZIP 支持。脚本按固定版本下载归档和 `SHA256SUMS.txt`，校验通过后才安装；下载、校验或解包失败会保留原有程序。重复运行即可更新，不自动提权、不安装可选工具依赖，也不修改 PATH；将输出的安装目录加入 PATH 即可执行 `ltaskmgr`。卸载时删除安装目录内的 `ltaskmgr` / `ltaskmgr.exe`。
+
+可运行 `sh scripts/check-install.sh` 或 Windows 下的 `./scripts/check-install.ps1` 进行离线夹具验证，不访问 GitHub、不安装到真实用户目录；CI 同时覆盖 Linux、macOS 和 Windows。
+
+## 本地软件包安装
 
 以下以 0.3.0 为例，文件名替换成下载的实际版本与架构：
 

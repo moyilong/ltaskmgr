@@ -69,6 +69,13 @@ jobs:
       - name: Check packaging generator
         shell: pwsh
         run: ./scripts/check-packaging.ps1
+      - name: Check installer (Unix)
+        if: runner.os != 'Windows'
+        run: sh scripts/check-install.sh
+      - name: Check installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-install.ps1
       - name: Verify Linux SMART ABI
         if: runner.os == 'Linux'
         run: |

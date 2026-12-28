@@ -76,6 +76,10 @@ ltaskmgr --help
 
 Linux musl 目标默认静态链接，构建时可能提示 `dropping unsupported crate type cdylib`：这表示跳过动态库，不影响控制台程序生成。需要 `.so` 时应使用动态链接配置；发布包中的 Linux `.so` 使用 GNU/glibc。
 
+## 安装脚本
+
+Linux/macOS 可运行 `sh scripts/install.sh`，Windows 可运行 `.\scripts\install.ps1`。默认下载最新正式 Release，校验 SHA256 后安装到用户目录；支持指定版本和安装路径。Linux 支持 x86_64/ARM64，macOS 支持 Apple Silicon，Windows 支持 x64。下载命令和参数见 [安装脚本说明](docs/packaging.md#安装脚本)。
+
 ## Tag 发布
 
 提交并推送发布工作流后，创建与 Cargo.toml 中 version 完全一致、带 v 前缀的 tag 即可发布。例如当前版本为 0.3.0：
