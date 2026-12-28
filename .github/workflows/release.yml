@@ -61,22 +61,20 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
       BUILD_TARGET: ${{ matrix.target }}
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
-      - name: Install musl compiler
-        if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
         if: ${{ !contains(matrix.target, 'musl') }}
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+      - name: Check musl test startup
+        if: contains(matrix.target, 'musl')
+        run: cargo test --locked --target ${{ matrix.target }} -- --list
       - name: Test
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Verify Linux SMART ABI
@@ -87,6 +85,19 @@ jobs:
           target/native-smart-abi
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Check static musl CLI
+        if: contains(matrix.target, 'musl')
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="target/$BUILD_TARGET/release/ltaskmgr"
+          readelf --program-headers "$binary" > target/musl-program-headers.txt
+          readelf --dynamic "$binary" > target/musl-dynamic.txt
+          if grep -q 'INTERP' target/musl-program-headers.txt || grep -q '(NEEDED)' target/musl-dynamic.txt; then
+            echo '::error::musl CLI must not depend on a dynamic loader or shared libraries'
+            exit 1
+          fi
+          "$binary" --help
       - name: Test C ABI (Unix)
         if: runner.os != 'Windows' && !contains(matrix.target, 'musl')
         shell: bash
