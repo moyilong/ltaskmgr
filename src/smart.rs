@@ -254,7 +254,7 @@ fn read_all(stop: &AtomicBool) -> State {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let mut args = vec!["--all", "--json"];
+        let mut args = vec!["--xall", "--json"];
         if !kind.is_empty() {
             args.extend(["--device", &kind]);
         }
@@ -319,6 +319,70 @@ fn count(json: &Value, path: &str) -> Option<u128> {
     field(json, path)?.parse().ok()
 }
 
+fn data_size(count: u128, unit_bytes: u64) -> String {
+    // Convert before multiplying so even a 128-bit NVMe counter cannot overflow.
+    let mut value = count as f64 * unit_bytes as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB"] {
+        if value < 999.995 || unit == "TB" {
+            return format!("{value:.2} {unit}");
+        }
+        value /= 1000.0;
+    }
+    unreachable!()
+}
+
+fn ata_data_totals(json: &Value) -> Vec<(String, String)> {
+    let mut values = Vec::new();
+    // ACS device statistics define these as logical sectors. SMART attribute
+    // IDs 241/242 alone do not define a byte unit across all manufacturers.
+    if let Some(sector_bytes) = json["logical_block_size"].as_u64().filter(|n| *n > 0)
+        && let Some(pages) = json
+            .pointer("/ata_device_statistics/pages")
+            .and_then(Value::as_array)
+    {
+        for entry in pages
+            .iter()
+            .filter_map(|page| page["table"].as_array())
+            .flatten()
+        {
+            if entry.pointer("/flags/valid") != Some(&Value::Bool(true))
+                || entry.pointer("/flags/normalized") == Some(&Value::Bool(true))
+            {
+                continue;
+            }
+            let label = match entry["name"].as_str() {
+                Some("Logical Sectors Read") => "累计读取",
+                Some("Logical Sectors Written") => "累计写入",
+                _ => continue,
+            };
+            if let Some(value) = count(entry, "/value") {
+                values.push((label.into(), data_size(value, sector_bytes)));
+            }
+        }
+    }
+    // Some SSDs export explicitly named byte units in vendor attributes.
+    if let Some(table) = json
+        .pointer("/ata_smart_attributes/table")
+        .and_then(Value::as_array)
+    {
+        for attribute in table {
+            let (label, unit) = match attribute["name"].as_str() {
+                Some("Host_Reads_32MiB") => ("累计读取", 32 * 1024 * 1024),
+                Some("Host_Writes_32MiB") => ("累计写入", 32 * 1024 * 1024),
+                Some("Host_Reads_GiB") => ("累计读取", 1024 * 1024 * 1024),
+                Some("Host_Writes_GiB") => ("累计写入", 1024 * 1024 * 1024),
+                _ => continue,
+            };
+            if !values.iter().any(|(key, _)| key == label)
+                && let Some(value) = count(attribute, "/raw/value")
+            {
+                values.push((label.into(), data_size(value, unit)));
+            }
+        }
+    }
+    values
+}
+
 fn parse_device(path: &str, kind: &str, json: &Value, status: u8) -> Device {
     let nvme = json.get("nvme_smart_health_information_log");
     let mut health = match json
@@ -359,7 +423,6 @@ fn parse_device(path: &str, kind: &str, json: &Value, status: u8) -> Device {
         ],
         "",
     );
-    add("容量", &["/user_capacity/bytes"], " B");
     add("固件", &["/firmware_version"], "");
     add(
         "ATA 错误日志",
@@ -374,6 +437,12 @@ fn parse_device(path: &str, kind: &str, json: &Value, status: u8) -> Device {
         &["/ata_smart_self_test_log/standard/table/0/status/string"],
         "",
     );
+    if let Some(capacity) = count(json, "/user_capacity/bytes") {
+        values.push(("容量".into(), data_size(capacity, 1)));
+    }
+    if nvme.is_none() {
+        values.extend(ata_data_totals(json));
+    }
     let mut attributes = Vec::new();
     if let Some(table) = json
         .pointer("/ata_smart_attributes/table")
@@ -420,8 +489,6 @@ fn parse_device(path: &str, kind: &str, json: &Value, status: u8) -> Device {
             ("unsafe_shutdowns", "非正常关机", ""),
             ("media_errors", "介质 / 数据完整性错误", ""),
             ("num_err_log_entries", "错误日志条目", ""),
-            ("data_units_read", "读取数据单元", ""),
-            ("data_units_written", "写入数据单元", ""),
             ("host_reads", "主机读取命令", ""),
             ("host_writes", "主机写入命令", ""),
             ("controller_busy_time", "控制器忙碌时间", " 分钟"),
@@ -430,6 +497,14 @@ fn parse_device(path: &str, kind: &str, json: &Value, status: u8) -> Device {
         ] {
             if let Some(value) = value_text(&log[key]) {
                 values.push((label.into(), format!("{value}{suffix}")));
+            }
+        }
+        for (key, label) in [
+            ("/data_units_read", "累计读取"),
+            ("/data_units_written", "累计写入"),
+        ] {
+            if let Some(value) = count(log, key) {
+                values.push((label.into(), data_size(value, 512_000)));
             }
         }
         if health != Health::Failed
@@ -557,9 +632,102 @@ mod tests {
         assert!(
             device
                 .values
-                .contains(&("写入数据单元".into(), "184467440737095516160".into()))
+                .contains(&("累计写入".into(), data_size(184467440737095516160, 512_000)))
         );
     }
+    #[test]
+    fn smart_read_write_units_are_scaled_without_scaling_command_counts() {
+        for (bytes, expected) in [
+            (0, "0.00 B"),
+            (1000, "1.00 KB"),
+            (1_000_000, "1.00 MB"),
+            (1_000_000_000, "1.00 GB"),
+            (1_000_000_000_000, "1.00 TB"),
+        ] {
+            assert_eq!(data_size(bytes, 1), expected);
+        }
+        assert!(data_size(u128::MAX, 512_000).ends_with(" TB"));
+        let device = parse_device(
+            "/dev/nvme0",
+            "nvme",
+            &json!({
+                "nvme_smart_health_information_log": {
+                    "data_units_read": 2000, "data_units_written": 2000000,
+                    "host_reads": 123, "host_writes": 456
+                }
+            }),
+            0,
+        );
+        assert!(
+            device
+                .values
+                .contains(&("累计读取".into(), "1.02 GB".into()))
+        );
+        assert!(
+            device
+                .values
+                .contains(&("累计写入".into(), "1.02 TB".into()))
+        );
+        assert!(
+            device
+                .values
+                .contains(&("主机读取命令".into(), "123".into()))
+        );
+        assert!(
+            device
+                .values
+                .contains(&("主机写入命令".into(), "456".into()))
+        );
+    }
+
+    #[test]
+    fn sata_totals_use_valid_sector_statistics_or_explicit_vendor_units() {
+        let json = json!({
+            "logical_block_size": 4096,
+            "ata_device_statistics": {"pages": [{"table": [
+                {"name":"Logical Sectors Read","value":1000,"flags":{"valid":true,"normalized":false}},
+                {"name":"Logical Sectors Written","value":999999999,"flags":{"valid":false}},
+                {"name":"Logical Sectors Written","value":100,"flags":{"valid":true,"normalized":true}}
+            ]}]},
+            "ata_smart_attributes": {"table": [
+                {"id":242,"name":"Host_Reads_32MiB","raw":{"value":32000}},
+                {"id":241,"name":"Host_Writes_GiB","raw":{"value":2048}}
+            ]}
+        });
+        let device = parse_device("/dev/sda", "sat", &json, 0);
+        assert!(
+            device
+                .values
+                .contains(&("累计读取".into(), "4.10 MB".into()))
+        );
+        assert!(
+            device
+                .values
+                .contains(&("累计写入".into(), "2.20 TB".into()))
+        );
+        assert_eq!(
+            device
+                .values
+                .iter()
+                .filter(|(label, _)| label == "累计读取")
+                .count(),
+            1
+        );
+        assert_eq!(device.attributes[0].raw, "32000");
+        let ambiguous = parse_device(
+            "/dev/sdb",
+            "sat",
+            &json!({
+                "ata_smart_attributes":{"table":[
+                    {"id":241,"name":"Total_LBAs_Written","raw":{"value":2000}}
+                ]}
+            }),
+            0,
+        );
+        assert!(ambiguous.values.is_empty());
+        assert_eq!(ambiguous.attributes[0].raw, "2000");
+    }
+
     #[test]
     fn missing_data_is_not_healthy_or_zero() {
         let device = parse_device("/dev/sda", "ata", &json!({}), 0);

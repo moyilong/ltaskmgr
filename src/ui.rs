@@ -214,6 +214,8 @@ pub struct App {
     pub process_scroll: usize,
     pub resource_scroll: usize,
     pub sensor_scroll: usize,
+    pub network_scroll: usize,
+    pub disk_scroll: usize,
     pub paused: bool,
     pub interval: Duration,
     pub pending: Option<Pending>,
@@ -235,6 +237,8 @@ impl App {
             process_scroll: 0,
             resource_scroll: 0,
             sensor_scroll: 0,
+            network_scroll: 0,
+            disk_scroll: 0,
             paused: false,
             interval,
             pending: None,
@@ -291,13 +295,19 @@ impl App {
             self.selected = rows.first().map(|p| p.identity.clone());
         }
     }
-    fn navigate(&mut self, delta: isize) {
-        if self.tab == 1 {
-            self.resource_scroll = self.resource_scroll.saturating_add_signed(delta);
-            return;
+    fn page_scroll(&mut self) -> &mut usize {
+        match self.tab {
+            1 => &mut self.resource_scroll,
+            2 => &mut self.sensor_scroll,
+            3 => &mut self.network_scroll,
+            _ => &mut self.disk_scroll,
         }
-        if self.tab == 2 {
-            self.sensor_scroll = self.sensor_scroll.saturating_add_signed(delta);
+    }
+
+    fn navigate(&mut self, delta: isize) {
+        if self.tab != 0 {
+            let scroll = self.page_scroll();
+            *scroll = scroll.saturating_add_signed(delta);
             return;
         }
         let rows = self.processes();
@@ -373,10 +383,12 @@ impl App {
         let page = height.saturating_sub(10).max(1) as isize;
         match key {
             Key::Char('q') => return Effect::Quit,
-            Key::Tab => self.tab = (self.tab + 1) % 3,
+            Key::Tab => self.tab = (self.tab + 1) % 5,
             Key::Char('1') => self.tab = 0,
             Key::Char('2') => self.tab = 1,
             Key::Char('3') => self.tab = 2,
+            Key::Char('4') => self.tab = 3,
+            Key::Char('5') => self.tab = 4,
             Key::Char('?') => self.help = true,
             Key::Char(' ') => {
                 self.paused = !self.paused;
@@ -403,19 +415,15 @@ impl App {
             Key::PageUp => self.navigate(-page),
             Key::PageDown => self.navigate(page),
             Key::Home => {
-                if self.tab == 1 {
-                    self.resource_scroll = 0;
-                } else if self.tab == 2 {
-                    self.sensor_scroll = 0;
+                if self.tab != 0 {
+                    *self.page_scroll() = 0;
                 } else {
                     self.selected = self.processes().first().map(|p| p.identity.clone());
                 }
             }
             Key::End => {
-                if self.tab == 1 {
-                    self.resource_scroll = usize::MAX;
-                } else if self.tab == 2 {
-                    self.sensor_scroll = usize::MAX;
+                if self.tab != 0 {
+                    *self.page_scroll() = usize::MAX;
                 } else {
                     self.selected = self.processes().last().map(|p| p.identity.clone());
                 }
@@ -439,13 +447,21 @@ impl App {
             Key::Char('k') if self.tab == 0 => self.ask_action(Action::Kill),
             Key::Char('p') if self.tab == 0 => self.ask_action(Action::Suspend),
             Key::Char('r') if self.tab == 0 => self.ask_action(Action::Resume),
-            Key::Char('R') if self.tab == 1 => {
+            Key::Char('R') if self.tab == 4 => {
                 self.message = "正在刷新 SMART…".into();
                 return Effect::Worker(Command::RefreshSmart);
             }
-            Key::Char(c @ ('c' | 'm' | 'n' | 'g' | 'd' | 'h')) if self.tab == 1 => {
+            Key::Char(c @ ('c' | 'm' | 'g')) if self.tab == 1 => {
                 let (_, anchors) = self.resources(width);
                 self.resource_scroll = anchors
+                    .iter()
+                    .find(|(key, _)| *key == c)
+                    .map(|(_, offset)| *offset)
+                    .unwrap_or(0);
+            }
+            Key::Char(c @ ('d' | 'h')) if self.tab == 4 => {
+                let (_, anchors) = self.disks(width);
+                self.disk_scroll = anchors
                     .iter()
                     .find(|(key, _)| *key == c)
                     .map(|(_, offset)| *offset)
@@ -459,7 +475,7 @@ impl App {
     pub fn resources(&self, width: usize) -> (Vec<Line>, Vec<(char, usize)>) {
         let Some(data) = &self.snapshot else {
             return (
-                vec![line("正在读取 CPU、磁盘和 GPU…", Style::Muted)],
+                vec![line("正在读取 CPU、内存和 GPU…", Style::Muted)],
                 Vec::new(),
             );
         };
@@ -468,7 +484,6 @@ impl App {
         let mut rows = Vec::new();
         let mut anchors = vec![('c', 0)];
         let mut sections = vec![(0, "CPU · 总览与核心")];
-        let half = width.saturating_sub(3) / 2;
         let mem = percent(data.memory_used, data.memory_total);
         rows.push(line(
             format!(
@@ -541,50 +556,6 @@ impl App {
             Style::Normal,
         ));
         rows.push(line("", Style::Normal));
-        anchors.push(('n', rows.len()));
-        sections.push((rows.len(), "网络"));
-        if data.networks.is_empty() {
-            rows.push(line("暂无网卡数据", Style::Muted));
-        }
-        for network in &data.networks {
-            rows.push(line(&network.name, Style::Purple));
-            rows.push(line(
-                format!(
-                    "RX 接收 ↓ {}   TX 发送 ↑ {}",
-                    speed(network.recv),
-                    speed(network.sent)
-                ),
-                Style::Header,
-            ));
-            let rx = self
-                .history
-                .buckets(&format!("network:{}:recv", network.name), data.at, half);
-            let tx = self
-                .history
-                .buckets(&format!("network:{}:sent", network.name), data.at, half);
-            let maximum = rx
-                .iter()
-                .chain(&tx)
-                .flatten()
-                .copied()
-                .fold(1024.0f64, f64::max);
-            rows.push(line(
-                format!("{} │ {}", fit("RX · 接收", half), fit("TX · 发送", half)),
-                Style::Header,
-            ));
-            for (rx, tx) in chart(&rx, maximum, 3)
-                .into_iter()
-                .zip(chart(&tx, maximum, 3))
-            {
-                rows.push(line(format!("{rx} │ {tx}"), Style::Accent));
-            }
-            rows.push(line(
-                format!("网络图纵轴自动缩放：0–{}/s", bytes(maximum)),
-                Style::Muted,
-            ));
-            rows.push(line("", Style::Normal));
-        }
-        rows.push(line("", Style::Normal));
         anchors.push(('g', rows.len()));
         sections.push((rows.len(), "GPU · 图形处理器"));
         if data.gpus.is_empty() {
@@ -627,6 +598,90 @@ impl App {
             }
         }
         rows.push(line("", Style::Normal));
+        let notes: Vec<_> = data
+            .notes
+            .iter()
+            .filter(|note| {
+                !["温度传感器:", "网络:", "磁盘:"]
+                    .iter()
+                    .any(|prefix| note.starts_with(prefix))
+            })
+            .collect();
+        if !notes.is_empty() {
+            sections.push((rows.len(), "采集状态"));
+            rows.extend(notes.into_iter().map(|note| line(note, Style::Warning)));
+        }
+        frame_resources(rows, sections, anchors, outer_width)
+    }
+
+    pub fn networks(&self, width: usize) -> Vec<Line> {
+        let Some(data) = &self.snapshot else {
+            return vec![line("正在读取网卡…", Style::Muted)];
+        };
+        let outer_width = width;
+        let width = width.saturating_sub(4);
+        let half = width.saturating_sub(3) / 2;
+        let mut rows = Vec::new();
+        if data.networks.is_empty() {
+            rows.push(line("暂无网卡数据", Style::Muted));
+        }
+        for network in &data.networks {
+            rows.push(line(&network.name, Style::Purple));
+            rows.push(line(
+                format!(
+                    "RX 接收 ↓ {}   TX 发送 ↑ {}",
+                    speed(network.recv),
+                    speed(network.sent)
+                ),
+                Style::Header,
+            ));
+            let rx = self
+                .history
+                .buckets(&format!("network:{}:recv", network.name), data.at, half);
+            let tx = self
+                .history
+                .buckets(&format!("network:{}:sent", network.name), data.at, half);
+            let maximum = rx
+                .iter()
+                .chain(&tx)
+                .flatten()
+                .copied()
+                .fold(1024.0f64, f64::max);
+            rows.push(line(
+                format!("{} │ {}", fit("RX · 接收", half), fit("TX · 发送", half)),
+                Style::Header,
+            ));
+            for (rx, tx) in chart(&rx, maximum, 3)
+                .into_iter()
+                .zip(chart(&tx, maximum, 3))
+            {
+                rows.push(line(format!("{rx} │ {tx}"), Style::Accent));
+            }
+            rows.push(line(
+                format!("网络图纵轴自动缩放：0–{}/s", bytes(maximum)),
+                Style::Muted,
+            ));
+            rows.push(line("", Style::Normal));
+        }
+        rows.push(line("", Style::Normal));
+        rows.extend(
+            data.notes
+                .iter()
+                .filter(|note| note.starts_with("网络:"))
+                .map(|note| line(note, Style::Warning)),
+        );
+        panel("网卡 · RX / TX", &rows, outer_width)
+    }
+
+    pub fn disks(&self, width: usize) -> (Vec<Line>, Vec<(char, usize)>) {
+        let Some(data) = &self.snapshot else {
+            return (vec![line("正在读取硬盘…", Style::Muted)], Vec::new());
+        };
+        let outer_width = width;
+        let width = width.saturating_sub(4);
+        let mut rows = Vec::new();
+        let mut anchors = Vec::new();
+        let mut sections = Vec::new();
         anchors.push(('d', rows.len()));
         sections.push((rows.len(), "磁盘 · 容量与 I/O"));
         if data.disks.is_empty() {
@@ -760,7 +815,7 @@ impl App {
         let notes: Vec<_> = data
             .notes
             .iter()
-            .filter(|note| !note.starts_with("温度传感器:"))
+            .filter(|note| note.starts_with("磁盘:"))
             .collect();
         if !notes.is_empty() {
             sections.push((rows.len(), "采集状态"));
@@ -840,11 +895,18 @@ impl App {
                 Style::Header,
             ),
             line(
-                match self.tab {
-                    0 => "[1 进程管理]   2 系统资源    3 传感器    Tab 切换",
-                    1 => " 1 进程管理   [2 系统资源]   3 传感器    Tab 切换",
-                    _ => " 1 进程管理    2 系统资源   [3 传感器]   Tab 切换",
-                },
+                ["进程管理", "系统资源", "传感器", "网卡", "硬盘"]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, title)| {
+                        if self.tab == index {
+                            format!("[{} {title}]", index + 1)
+                        } else {
+                            format!("{} {title}", index + 1)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  "),
                 Style::Accent,
             ),
         ];
@@ -853,7 +915,7 @@ impl App {
             rows.extend([
                 line("快捷键 · 按任意键返回", Style::Header),
                 line(
-                    "Tab / 1 / 2 / 3   切换 Tab   Space 暂停/恢复刷新",
+                    "Tab / 1–5     切换 Tab       Space 暂停/恢复刷新",
                     Style::Normal,
                 ),
                 line(
@@ -875,25 +937,20 @@ impl App {
                     Style::Normal,
                 ),
                 line("操作确认: y 确认; n / Esc / Enter 取消", Style::Warning),
-                line(
-                    "资源: c CPU / m 内存 / n 网络 / g GPU / d 磁盘",
-                    Style::Normal,
-                ),
-                line("资源: h SMART / R 刷新 SMART；3 打开传感器", Style::Normal),
+                line("资源: c CPU / m 内存 / g GPU", Style::Normal),
+                line("3 传感器 / 4 网卡 / 5 硬盘", Style::Normal),
+                line("硬盘: d 容量与 I/O / h SMART / R 刷新 SMART", Style::Normal),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
                 line("N/A 表示系统/驱动未提供该指标，不代表零。", Style::Muted),
             ]);
         } else if self.tab != 0 {
-            let body = if self.tab == 1 {
-                self.resources(width).0
-            } else {
-                self.sensors(width)
+            let body = match self.tab {
+                1 => self.resources(width).0,
+                2 => self.sensors(width),
+                3 => self.networks(width),
+                _ => self.disks(width).0,
             };
-            let scroll = if self.tab == 1 {
-                &mut self.resource_scroll
-            } else {
-                &mut self.sensor_scroll
-            };
+            let scroll = self.page_scroll();
             *scroll = (*scroll).min(body.len().saturating_sub(body_height));
             rows.extend(body.into_iter().skip(*scroll).take(body_height));
         } else {
@@ -1013,7 +1070,8 @@ impl App {
             rows.push(line(
                 match self.tab {
                     0 => "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出",
-                    1 => "↑↓滚动 c/m/n/g/d/h跳转 R刷新SMART | ?帮助 q退出",
+                    1 => "↑↓滚动 c/m/g跳转 Tab切换页面 | ?帮助 q退出",
+                    4 => "↑↓滚动 d磁盘 h SMART R刷新SMART | ?帮助 q退出",
                     _ => "↑↓滚动 PgUp/PgDn翻页 Home/End首尾 | ?帮助 q退出",
                 },
                 Style::Accent,
