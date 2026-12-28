@@ -1,3 +1,4 @@
+mod splash;
 mod terminal;
 mod ui;
 
@@ -113,9 +114,19 @@ fn run() -> Result<(), String> {
         );
     }
     let mut terminal = terminal::Terminal::enter().map_err(|e| format!("无法初始化终端: {e}"))?;
-    let (commands, events) = collector::start_worker(interval);
     let mut app = ui::App::new(interval);
     let mut previous_frame = Vec::new();
+    let (columns, height) = terminal.size();
+    let width = columns.saturating_sub(1).clamp(1, 500);
+    let height = height.clamp(1, 200);
+    ui::paint(
+        &splash::render(width, height),
+        width,
+        height,
+        &mut previous_frame,
+    )
+    .map_err(|e| e.to_string())?;
+    let (commands, events) = collector::start_worker(interval);
     loop {
         for event in events.try_iter() {
             match event {
@@ -127,17 +138,22 @@ fn run() -> Result<(), String> {
         let (columns, height) = terminal.size();
         let width = columns.saturating_sub(1).clamp(1, 500);
         let height = height.clamp(1, 200);
-        ui::paint(
-            &app.render(width, height),
-            width,
-            height,
-            &mut previous_frame,
-        )
-        .map_err(|e| e.to_string())?;
+        let frame = if app.snapshot.is_none() {
+            splash::render(width, height)
+        } else {
+            app.render(width, height)
+        };
+        ui::paint(&frame, width, height, &mut previous_frame).map_err(|e| e.to_string())?;
         if let Some(key) = terminal
             .poll(Duration::from_millis(100))
             .map_err(|e| e.to_string())?
         {
+            if app.snapshot.is_none() {
+                if matches!(key, terminal::Key::Quit | terminal::Key::Char('q')) {
+                    break;
+                }
+                continue;
+            }
             match app.input(key, width, height) {
                 ui::Effect::Quit => break,
                 ui::Effect::Worker(command) => {
