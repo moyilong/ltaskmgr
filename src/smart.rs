@@ -64,6 +64,12 @@ pub struct Monitor {
     state: Arc<Mutex<State>>,
     refresh: SyncSender<()>,
     stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Default for Monitor {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl Monitor {
     pub fn new() -> Self {
@@ -75,7 +81,7 @@ impl Monitor {
         let (refresh, inbox) = mpsc::sync_channel(1);
         let shared = Arc::clone(&state);
         let cancelled = Arc::clone(&stop);
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             loop {
                 if cancelled.load(Ordering::Relaxed) {
                     break;
@@ -97,6 +103,7 @@ impl Monitor {
             state,
             refresh,
             stop,
+            worker: Some(worker),
         }
     }
     pub fn state(&self) -> State {
@@ -115,6 +122,10 @@ impl Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _ = self.refresh.try_send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -194,8 +205,14 @@ fn run(tool: &Path, args: &[&str], stop: &AtomicBool) -> Result<(Value, u8), Str
     });
     let deadline = Instant::now() + Duration::from_secs(8);
     let status = loop {
-        if let Some(status) = child.0.try_wait().map_err(|e| e.to_string())? {
-            break status;
+        match child.0.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                drop(child);
+                let _ = reader.join();
+                return Err(error.to_string());
+            }
         }
         if stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
             drop(child);

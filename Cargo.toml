@@ -6,6 +6,10 @@ rust-version = "1.95"
 description = "Cross-platform terminal task and resource manager"
 license = "MIT"
 
+[lib]
+name = "ltaskmgr_monitor"
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 sysinfo = "=0.40.5"
 unicode-width = "0.2"

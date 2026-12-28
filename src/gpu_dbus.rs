@@ -311,14 +311,15 @@ mod native {
 
     pub struct Monitor {
         cache: Arc<Mutex<Vec<Adapter>>>,
-        _shutdown: Sender<()>,
+        shutdown: Sender<()>,
+        worker: Option<thread::JoinHandle<()>>,
     }
     impl Monitor {
         pub fn new() -> Self {
             let cache = Arc::new(Mutex::new(Vec::new()));
             let shared = Arc::clone(&cache);
             let (shutdown, receiver) = mpsc::channel();
-            thread::spawn(move || {
+            let worker = thread::spawn(move || {
                 loop {
                     let data = query().unwrap_or_default();
                     if let Ok(mut cache) = shared.lock() {
@@ -333,7 +334,8 @@ mod native {
             });
             Self {
                 cache,
-                _shutdown: shutdown,
+                shutdown,
+                worker: Some(worker),
             }
         }
         pub fn adapters(&self) -> Vec<Adapter> {
@@ -341,6 +343,14 @@ mod native {
                 .lock()
                 .map(|cache| cache.clone())
                 .unwrap_or_default()
+        }
+    }
+    impl Drop for Monitor {
+        fn drop(&mut self) {
+            let _ = self.shutdown.send(());
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
         }
     }
 }

@@ -1,34 +1,24 @@
-mod collector;
-#[cfg(any(target_os = "linux", test))]
-mod gpu_dbus;
-#[cfg(any(target_os = "linux", test))]
-mod gpu_sysfs;
-mod gpu_temperature;
-mod hardware;
-mod hardware_info;
-#[cfg(any(target_os = "linux", test))]
-mod linux_disks;
-mod model;
-mod oui;
-mod smart;
 mod terminal;
 mod ui;
 
 use collector::{Command, Event};
+use ltaskmgr_monitor::{collector, model, smart};
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     time::Duration,
 };
 
 fn run() -> Result<(), String> {
     let mut interval = Duration::from_secs(1);
     let mut snapshot_only = false;
+    let mut jsonl = false;
+    let mut count = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot]\n\nTab / 1–6 切换进程、系统资源、传感器、网卡、硬盘和系统信息页面，? 查看快捷键，q 退出。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。"
+                    "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot | --jsonl [--count N]]\n\nTab / 1–6 切换进程、系统资源、传感器、网卡、硬盘和系统信息页面，? 查看快捷键，q 退出。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。\n--jsonl 持续输出 JSON Lines，每次采集一行；--count N 输出 N 次后退出。"
                 );
                 return Ok(());
             }
@@ -37,6 +27,18 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             "--snapshot" => snapshot_only = true,
+            "--jsonl" => jsonl = true,
+            "--count" => {
+                let value = args
+                    .next()
+                    .ok_or("--count 缺少次数")?
+                    .parse::<u64>()
+                    .map_err(|_| "无效采集次数")?;
+                if value == 0 {
+                    return Err("采集次数必须大于 0".into());
+                }
+                count = Some(value);
+            }
             "--interval" => {
                 let value = args
                     .next()
@@ -50,6 +52,35 @@ fn run() -> Result<(), String> {
             }
             _ => return Err(format!("未知参数: {arg}，使用 --help 查看帮助")),
         }
+    }
+    if count.is_some() && !jsonl {
+        return Err("--count 只能与 --jsonl 一起使用".into());
+    }
+    if jsonl && snapshot_only {
+        return Err(
+            "--jsonl 与 --snapshot 不能同时使用；单次 JSON 请使用 --jsonl --count 1".into(),
+        );
+    }
+    if jsonl {
+        let mut monitor = ltaskmgr_monitor::Monitor::new(interval)?;
+        let mut stdout = io::stdout().lock();
+        let mut remaining = count;
+        loop {
+            let json = monitor.sample_json();
+            if let Err(error) = writeln!(stdout, "{json}").and_then(|()| stdout.flush()) {
+                if error.kind() == io::ErrorKind::BrokenPipe {
+                    return Ok(());
+                }
+                return Err(format!("无法写入 JSONL: {error}"));
+            }
+            if let Some(n) = &mut remaining {
+                *n -= 1;
+                if *n == 0 {
+                    break;
+                }
+            }
+        }
+        return Ok(());
     }
     if snapshot_only {
         let mut collector = collector::Collector::new()?;
@@ -77,7 +108,7 @@ fn run() -> Result<(), String> {
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(
-            "交互模式需要终端。请在终端内运行，或使用 --snapshot 输出一次资源快照。".into(),
+            "交互模式需要终端。请在终端内运行，或使用 --snapshot / --jsonl 输出采集信息。".into(),
         );
     }
     let mut terminal = terminal::Terminal::enter().map_err(|e| format!("无法初始化终端: {e}"))?;
