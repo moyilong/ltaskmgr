@@ -55,10 +55,14 @@ cargo build --release --locked
 ```sh
 ltaskmgr --interval 500    # 500 / 1000 / 2000 / 5000 毫秒
 ltaskmgr --snapshot        # 输出一次真实资源报告；支持重定向与非交互终端
+ltaskmgr --jsonl --interval 1000          # 持续输出 JSON Lines
+ltaskmgr --jsonl --count 1               # 输出一次 JSON 快照
 ltaskmgr --help
 ```
 
 `--snapshot` 会等待一个采样周期以计算 CPU 和 I/O 增量；它只包含当前观测点，不会生成历史曲线数据。
+
+同一次构建会生成 `ltaskmgr_monitor` 动态库，提供 C ABI：创建采集器、获取监控 JSON、释放字符串、销毁采集器。Windows 输出 DLL 和 MSVC 导入库，Linux/macOS 分别输出 `.so` / `.dylib`。详见 [JSONL 与 C 接口文档](docs/json-api.md)、[C 头文件](include/ltaskmgr.h)和[调用示例](examples/monitor.c)。CLI 和动态库使用相同的 JSON schema，涵盖全部采集类别。
 
 ## Tag 发布
 
@@ -77,7 +81,7 @@ git push origin v0.2.0
 | Windows | x86_64 MSVC | zip |
 | macOS | Intel x86_64、Apple Silicon aarch64 | tar.gz |
 
-每个压缩包包含可执行文件和 README，名称为 ltaskmgr-v版本号-目标平台。所有平台成功后，CI 生成 SHA256SUMS.txt，创建 GitHub Release 草稿，上传全部文件后正式发布。带预发布版本号的 tag（如 v0.3.0-rc.1）会标记为 Pre-release，Cargo.toml 也必须使用同一版本号。失败任务可重新运行，不需要移动 tag。
+每个压缩包包含可执行文件、监控动态库、C 头文件、调用示例和文档，Windows 还包含 MSVC 导入库，名称为 ltaskmgr-v版本号-目标平台。发布前会编译运行真实 C 调用示例。所有平台成功后，CI 生成 SHA256SUMS.txt，创建 GitHub Release 草稿，上传全部文件后正式发布。带预发布版本号的 tag（如 v0.3.0-rc.1）会标记为 Pre-release，Cargo.toml 也必须使用同一版本号。失败任务可重新运行，不需要移动 tag。
 
 发布使用 GitHub 自动提供的 GITHUB_TOKEN；只有发布任务请求 contents: write 权限，无需配置额外 token。普通分支和 PR 继续运行原有 CI，tag 由发布工作流负责。Linux 包使用 GNU/glibc，macOS 包分别构建两种架构。
 
@@ -158,6 +162,9 @@ cargo test --locked
 
 ```text
 src/main.rs       启动参数和事件循环
+src/lib.rs        可复用的监控采集库
+src/json.rs       CLI / C ABI 共用的 JSON schema
+src/ffi.rs        C ABI 句柄、JSON 输出与内存释放
 src/terminal.rs   Windows Console / Unix termios 与终端恢复
 src/ui.rs         六个 Tab、键盘操作、图表和布局
 src/collector.rs  跨平台采集线程与进程操作

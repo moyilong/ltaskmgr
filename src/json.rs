@@ -98,3 +98,59 @@ pub fn snapshot(data: &Snapshot, elapsed: Duration) -> Value {
         "notes": data.notes
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Disk, Gpu, Identity, Process};
+    use std::time::Instant;
+
+    #[test]
+    fn json_preserves_large_integers_nulls_and_escaped_process_text() {
+        let command = "程序 \"quoted\"\nsecond line\u{0}";
+        let data = Snapshot {
+            at: Instant::now(),
+            cpu: 0.0,
+            cores: vec![],
+            cpu_info: Default::default(),
+            memory_modules: vec![],
+            memory_used: 0,
+            memory_total: u64::MAX,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![],
+            sensors: vec![],
+            processes: vec![Process {
+                identity: Identity {
+                    pid: 42,
+                    start: 123,
+                },
+                name: "程序".into(),
+                user: "user".into(),
+                status: "Running".into(),
+                command: command.into(),
+                cpu: 0.0,
+                memory: u64::MAX,
+            }],
+            disks: vec![Disk {
+                capacity: Some(u64::MAX),
+                ..Default::default()
+            }],
+            gpus: vec![Gpu::default()],
+            notes: vec![],
+            smart: Default::default(),
+        };
+        let text = snapshot(&data, Duration::from_millis(500)).to_string();
+        assert!(!text.contains(['\n', '\0']));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["processes"][0]["command"], command);
+        assert_eq!(
+            parsed["disks"][0]["capacity_bytes"].as_u64(),
+            Some(u64::MAX)
+        );
+        assert_eq!(parsed["memory"]["total_bytes"].as_u64(), Some(u64::MAX));
+        assert!(parsed["gpus"][0]["temperature_celsius"].is_null());
+        assert!(parsed["disks"][0]["read_bytes_per_second"].is_null());
+        assert_eq!(parsed["cpu"]["usage_percent"], 0.0);
+    }
+}

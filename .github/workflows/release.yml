@@ -71,6 +71,14 @@ jobs:
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Test C ABI (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/check-c-api.sh "target/$BUILD_TARGET/release"
+      - name: Test C ABI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-c-api.ps1 -ArtifactDirectory "target/$env:BUILD_TARGET/release"
       - name: Package Linux and macOS
         if: runner.os != 'Windows'
         shell: bash
@@ -79,6 +87,12 @@ jobs:
           name="ltaskmgr-${RELEASE_TAG}-${BUILD_TARGET}"
           mkdir -p "dist/$name"
           cp "target/$BUILD_TARGET/release/ltaskmgr" README.md "dist/$name/"
+          if [[ "$BUILD_TARGET" == *apple* ]]; then
+            cp "target/$BUILD_TARGET/release/libltaskmgr_monitor.dylib" "dist/$name/"
+          else
+            cp "target/$BUILD_TARGET/release/libltaskmgr_monitor.so" "dist/$name/"
+          fi
+          cp -R include examples docs "dist/$name/"
           tar -czf "dist/$name.tar.gz" -C dist "$name"
       - name: Package Windows
         if: runner.os == 'Windows'
@@ -89,6 +103,8 @@ jobs:
           $staging = Join-Path 'dist' $name
           New-Item -ItemType Directory -Path $staging -Force | Out-Null
           Copy-Item -LiteralPath "target/$env:BUILD_TARGET/release/ltaskmgr.exe", 'README.md' -Destination $staging
+          Copy-Item -LiteralPath "target/$env:BUILD_TARGET/release/ltaskmgr_monitor.dll", "target/$env:BUILD_TARGET/release/ltaskmgr_monitor.dll.lib" -Destination $staging
+          Copy-Item -LiteralPath 'include', 'examples', 'docs' -Destination $staging -Recurse
           Compress-Archive -LiteralPath $staging -DestinationPath "dist/$name.zip"
       - uses: actions/upload-artifact@v4
         with:

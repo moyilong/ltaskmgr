@@ -41,9 +41,21 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - name: Test C ABI (Unix)
+        if: runner.os != 'Windows'
+        run: bash scripts/check-c-api.sh
+      - name: Test C ABI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-c-api.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: ltaskmgr-${{ matrix.os }}
           path: |
             target/release/ltaskmgr
             target/release/ltaskmgr.exe
+            target/release/ltaskmgr_monitor.dll
+            target/release/ltaskmgr_monitor.dll.lib
+            target/release/libltaskmgr_monitor.so
+            target/release/libltaskmgr_monitor.dylib
+            include/ltaskmgr.h
