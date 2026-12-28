@@ -60,6 +60,27 @@ ltaskmgr --help
 
 `--snapshot` 会等待一个采样周期以计算 CPU 和 I/O 增量；它只包含当前观测点，不会生成历史曲线数据。
 
+## Tag 发布
+
+提交并推送发布工作流后，创建与 Cargo.toml 中 version 完全一致、带 v 前缀的 tag 即可发布。例如当前版本为 0.2.0：
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` 会校验版本，并分别在原生 runner 上执行格式检查、Clippy、测试和 release 构建，生成以下产物：
+
+| 平台 | 架构 | 压缩格式 |
+| --- | --- | --- |
+| Linux | x86_64、aarch64 | tar.gz |
+| Windows | x86_64 MSVC | zip |
+| macOS | Intel x86_64、Apple Silicon aarch64 | tar.gz |
+
+每个压缩包包含可执行文件和 README，名称为 ltaskmgr-v版本号-目标平台。所有平台成功后，CI 生成 SHA256SUMS.txt，创建 GitHub Release 草稿，上传全部文件后正式发布。带预发布版本号的 tag（如 v0.3.0-rc.1）会标记为 Pre-release，Cargo.toml 也必须使用同一版本号。失败任务可重新运行，不需要移动 tag。
+
+发布使用 GitHub 自动提供的 GITHUB_TOKEN；只有发布任务请求 contents: write 权限，无需配置额外 token。普通分支和 PR 继续运行原有 CI，tag 由发布工作流负责。Linux 包使用 GNU/glibc，macOS 包分别构建两种架构。
+
 ## 快捷键
 
 | 场景 | 按键 | 功能 |
