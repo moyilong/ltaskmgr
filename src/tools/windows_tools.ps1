@@ -69,6 +69,19 @@ function Invoke-ToolWsl([string[]]$Arguments) {
     if ($code -ne 0) { throw "wsl.exe 退出码 $code ：$output" }
     return $output.Trim()
 }
+function Remove-ToolAppxPackage([string]$Id) {
+    if ($Apps -cnotcontains $Id) { throw '应用不在允许卸载的列表中' }
+    $packages = @(Get-AppxPackage -Name $Id -ErrorAction Stop | Where-Object { $_.Name -ceq $Id })
+    if (!$packages.Count) { return "当前用户未安装 $Id；未修改任何应用。Win32 安装版请使用 Windows 已安装应用页面卸载。" }
+    foreach ($package in $packages) {
+        if ($package.NonRemovable) { throw "系统将 $Id 标记为不可卸载。" }
+        Remove-AppxPackage -Package $package.PackageFullName -ErrorAction Stop
+    }
+    if (@(Get-AppxPackage -Name $Id -ErrorAction Stop | Where-Object { $_.Name -ceq $Id }).Count) {
+        throw "卸载后仍检测到 $Id 应用包，请刷新状态。"
+    }
+    return "已卸载当前用户的 $Id；未删除其他用户的应用或系统预配包。"
+}
 function Invoke-ToolAction([string]$Requested) {
     switch ($Requested) {
         'wsl-enable' {
@@ -125,20 +138,15 @@ function Invoke-ToolAction([string]$Requested) {
             }
             return '已关闭远程桌面连接与内置 TCP/UDP 入站规则。'
         }
+        'remove-all' {
+            $results = @()
+            foreach ($id in $Apps) { $results += Remove-ToolAppxPackage $id }
+            return "已按白名单处理全部可选应用。`n$($results -join "`n")"
+        }
         default {
             if (!$Requested.StartsWith('remove:')) { throw '未知 Windows 工具操作' }
             $id = $Requested.Substring(7)
-            if ($Apps -cnotcontains $id) { throw '应用不在允许卸载的列表中' }
-            $packages = @(Get-AppxPackage -Name $id -ErrorAction Stop | Where-Object { $_.Name -ceq $id })
-            if (!$packages.Count) { return '当前用户未安装此 Appx 应用；未修改任何应用。Win32 安装版请使用 Windows 已安装应用页面卸载。' }
-            foreach ($package in $packages) {
-                if ($package.NonRemovable) { throw '系统将此应用标记为不可卸载。' }
-                Remove-AppxPackage -Package $package.PackageFullName -ErrorAction Stop
-            }
-            if (@(Get-AppxPackage -Name $id -ErrorAction Stop | Where-Object { $_.Name -ceq $id }).Count) {
-                throw '卸载后仍检测到应用包，请刷新状态。'
-            }
-            return "已卸载当前用户的 $id；未删除其他用户的应用或系统预配包。"
+            return Remove-ToolAppxPackage $id
         }
     }
 }

@@ -15,6 +15,8 @@ const APPS: [(&str, &str); 8] = [
     ("Xbox Game Bar", "Microsoft.XboxGamingOverlay"),
     ("Microsoft 365 / Office Hub", "Microsoft.MicrosoftOfficeHub"),
 ];
+const APP_ACTION_START: usize = 7;
+const LAST_ACTION: usize = APP_ACTION_START + APPS.len() - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -24,6 +26,7 @@ pub enum Action {
     InstallUbuntu,
     EnableRdp,
     DisableRdp,
+    RemoveAllApps,
     RemoveApp(usize),
 }
 impl Action {
@@ -35,7 +38,8 @@ impl Action {
             3 => Self::InstallUbuntu,
             4 => Self::EnableRdp,
             5 => Self::DisableRdp,
-            n => Self::RemoveApp(n - 6),
+            6 => Self::RemoveAllApps,
+            n => Self::RemoveApp(n - APP_ACTION_START),
         }
     }
     fn label(self) -> String {
@@ -46,6 +50,7 @@ impl Action {
             Self::InstallUbuntu => "安装 Ubuntu（WSL2，不自动启动）".into(),
             Self::EnableRdp => "开启远程桌面".into(),
             Self::DisableRdp => "关闭远程桌面".into(),
+            Self::RemoveAllApps => "删除所有垃圾应用".into(),
             Self::RemoveApp(i) => format!("卸载 {}", APPS.get(i).map_or("未知应用", |a| a.0)),
         }
     }
@@ -57,6 +62,10 @@ impl Action {
             Self::InstallUbuntu => "需先启用组件并重启；下载 Ubuntu，设置默认 WSL2，不自动启动发行版。".into(),
             Self::EnableRdp => "需管理员和支持远程桌面主机的 Windows 版本。启用 NLA；内置防火墙规则限制为域/专用网络、本地子网。".into(),
             Self::DisableRdp => "关闭远程桌面入站连接及内置防火墙规则，可能断开当前远程会话。".into(),
+            Self::RemoveAllApps => format!(
+                "按固定白名单逐项卸载当前 Windows 用户的 Appx 应用：{}。应用数据可能丢失，可从 Microsoft Store 重新安装。不处理其他用户、系统预配包或 Win32 安装版。",
+                APPS.iter().map(|a| a.0).collect::<Vec<_>>().join("、")
+            ),
             Self::RemoveApp(i) => format!("仅卸载当前 Windows 用户的 {}；应用数据可能丢失，可从 Microsoft Store 重新安装。不处理其他用户、系统预配包或 Win32 安装版。", APPS.get(i).map_or("未知应用", |a| a.1)),
         }
     }
@@ -68,6 +77,7 @@ impl Action {
             Self::InstallUbuntu => "wsl-ubuntu".into(),
             Self::EnableRdp => "rdp-enable".into(),
             Self::DisableRdp => "rdp-disable".into(),
+            Self::RemoveAllApps => "remove-all".into(),
             Self::RemoveApp(i) => format!("remove:{}", APPS.get(i).ok_or("应用不在允许列表中")?.1),
         })
     }
@@ -300,11 +310,11 @@ impl Form {
                 self.scroll = 0;
             }
             Key::Up => self.selected = self.selected.saturating_sub(1),
-            Key::Down => self.selected = (self.selected + 1).min(5 + APPS.len()),
+            Key::Down => self.selected = (self.selected + 1).min(LAST_ACTION),
             Key::Home => self.selected = 0,
-            Key::End => self.selected = 5 + APPS.len(),
+            Key::End => self.selected = LAST_ACTION,
             Key::PageUp => self.selected = self.selected.saturating_sub(5),
-            Key::PageDown => self.selected = (self.selected + 5).min(5 + APPS.len()),
+            Key::PageDown => self.selected = (self.selected + 5).min(LAST_ACTION),
             Key::Escape if !busy => return Input::Back,
             Key::Char('r' | 'R') if !busy => return Input::Refresh,
             Key::Enter if !busy => {
@@ -375,6 +385,18 @@ impl Form {
                     .map_or("未读取", |a| a.1.as_str());
                 wrapped_rows(state, width, Style::Accent, &mut rows);
             }
+            if action == Action::RemoveAllApps
+                && let Some(report) = &self.report
+            {
+                for (name, id) in APPS {
+                    let state = report
+                        .apps
+                        .iter()
+                        .find(|a| a.0 == id)
+                        .map_or("未读取", |a| a.1.as_str());
+                    wrapped_rows(&format!("{name}：{state}"), width, Style::Accent, &mut rows);
+                }
+            }
             if busy {
                 wrapped_rows(
                     "正在处理，请等待完成后退出…",
@@ -388,7 +410,7 @@ impl Form {
             return rows.into_iter().skip(self.scroll).take(height).collect();
         }
         let first_action = rows.len();
-        for index in 0..6 + APPS.len() {
+        for index in 0..=LAST_ACTION {
             let action = Action::at(index);
             rows.push(line(
                 format!(
@@ -414,6 +436,24 @@ impl Form {
                 .map_or("未读取", |a| a.1.as_str());
             wrapped_rows(
                 &format!("所选应用：{state}"),
+                width,
+                Style::Accent,
+                &mut rows,
+            );
+        }
+        if action == Action::RemoveAllApps
+            && let Some(report) = &self.report
+        {
+            let installed = report
+                .apps
+                .iter()
+                .filter(|(_, state)| !state.starts_with("当前用户未安装"))
+                .count();
+            wrapped_rows(
+                &format!(
+                    "将检查 {} 个白名单应用；当前状态中有 {installed} 项已安装或未读取",
+                    APPS.len()
+                ),
                 width,
                 Style::Accent,
                 &mut rows,
@@ -492,7 +532,7 @@ mod tests {
                 .contains("Access denied")
         );
         assert!(Action::RemoveApp(8).id().is_err());
-        for index in 0..6 + APPS.len() {
+        for index in 0..=LAST_ACTION {
             assert!(!Action::at(index).id().unwrap().contains('\''));
         }
     }
@@ -511,5 +551,19 @@ mod tests {
                 .iter()
                 .any(|r| r.text.starts_with("› 卸载"))
         );
+    }
+    #[test]
+    fn remove_all_apps_is_a_confirmed_whitelisted_action() {
+        let mut form = Form::new();
+        form.finish(Ok(report()));
+        for _ in 0..6 {
+            form.input(Key::Down, false);
+        }
+        form.input(Key::Enter, false);
+        assert!(matches!(
+            form.input(Key::Char('y'), false),
+            Input::Apply(Action::RemoveAllApps)
+        ));
+        assert_eq!(Action::RemoveAllApps.id().unwrap(), "remove-all");
     }
 }

@@ -77,6 +77,12 @@ Invoke-ToolAction 'remove:Microsoft.Copilot' | Out-Null
 $before = $script:Writes.Count
 Invoke-ToolAction 'remove:Microsoft.Copilot' | Out-Null
 if ($script:Writes.Count -ne $before) { throw 'An absent app must not trigger another removal' }
+$script:Installed = $true
+Invoke-ToolAction 'remove-all' | Out-Null
+if ($script:Writes.Count -ne $before + 1 -or $script:Installed) {
+    throw 'Remove-all must only remove exact allowlisted Appx packages'
+}
+$before = $script:Writes.Count
 foreach ($bad in @('remove:*', 'remove:Microsoft.WindowsStore', 'remove:Microsoft.Copilot; whoami', 'unknown')) {
     $rejected = $false
     try { Invoke-ToolAction $bad | Out-Null } catch { $rejected = $true }
