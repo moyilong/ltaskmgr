@@ -95,6 +95,16 @@ pub fn snapshot(data: &Snapshot, elapsed: Duration) -> Value {
                 "error": d.error
             })).collect::<Vec<_>>()
         },
+        "tpm": {
+            "devices": data.tpm.devices.iter().map(|device| json!({
+                "name": device.name,
+                "fields": device.fields.iter().map(|(name, value)| json!({
+                    "name": name, "value": value
+                })).collect::<Vec<_>>(),
+                "notes": device.notes
+            })).collect::<Vec<_>>(),
+            "notes": data.tpm.notes
+        },
         "notes": data.notes,
         "buses": {
             "error": data.buses.error,
@@ -153,6 +163,7 @@ mod tests {
             gpus: vec![Gpu::default()],
             notes: vec![],
             smart: Default::default(),
+            tpm: Default::default(),
             buses: Default::default(),
         };
         let text = snapshot(&data, Duration::from_millis(500)).to_string();

@@ -204,6 +204,31 @@ fn panel(title: &str, content: &[Line], width: usize) -> Vec<Line> {
     result
 }
 
+fn wrapped_rows(text: &str, width: usize, style: Style, rows: &mut Vec<Line>) {
+    let width = width.max(1);
+    let mut part = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if c == '\n' {
+            rows.push(line(std::mem::take(&mut part), style));
+            used = 0;
+            continue;
+        }
+        if c.is_control() && c != '\t' {
+            continue;
+        }
+        let c = if c == '\t' { ' ' } else { c };
+        let cells = c.width().unwrap_or(0);
+        if used + cells > width && !part.is_empty() {
+            rows.push(line(std::mem::take(&mut part), style));
+            used = 0;
+        }
+        part.push(c);
+        used += cells;
+    }
+    rows.push(line(part, style));
+}
+
 fn frame_resources(
     rows: Vec<Line>,
     sections: Vec<(usize, &str)>,
@@ -1560,6 +1585,38 @@ impl App {
             }
             rows.push(line(text, style));
         }
+        sections.push((rows.len(), "TPM · 设备与固件"));
+        if data.tpm.devices.is_empty() && data.tpm.notes.is_empty() {
+            rows.push(line("TPM N/A", Style::Muted));
+        }
+        for (index, device) in data.tpm.devices.iter().enumerate() {
+            if index > 0 {
+                rows.push(line("", Style::Normal));
+            }
+            rows.push(line(&device.name, Style::Purple));
+            for (label, value) in &device.fields {
+                wrapped_rows(
+                    &format!("{label}：{value}"),
+                    width.saturating_sub(4),
+                    Style::Normal,
+                    &mut rows,
+                );
+            }
+            if !device.fields.iter().any(|(label, _)| {
+                matches!(
+                    label.as_str(),
+                    "型号描述（SMBIOS）" | "厂商描述" | "设备描述"
+                )
+            }) {
+                rows.push(line("型号描述：N/A", Style::Muted));
+            }
+            for note in &device.notes {
+                wrapped_rows(note, width.saturating_sub(4), Style::Warning, &mut rows);
+            }
+        }
+        for note in &data.tpm.notes {
+            wrapped_rows(note, width.saturating_sub(4), Style::Muted, &mut rows);
+        }
         frame_resources(rows, sections, Vec::new(), width).0
     }
 
@@ -2020,6 +2077,7 @@ mod tests {
             sensors: vec![],
             notes: vec![],
             smart: Default::default(),
+            tpm: Default::default(),
             buses: Default::default(),
         });
         let rows = app.networks(60);
@@ -2029,6 +2087,48 @@ mod tests {
             .unwrap();
         assert!(rows[second - 1].text.contains("────────"));
     }
+
+    #[test]
+    fn system_info_renders_tpm_report() {
+        let mut app = App::new(Duration::from_secs(1));
+        app.update(Snapshot {
+            at: std::time::Instant::now(),
+            cpu: 0.0,
+            cores: vec![],
+            cpu_info: Default::default(),
+            memory_modules: vec![],
+            memory_used: 0,
+            memory_total: 0,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![],
+            processes: vec![],
+            disks: vec![],
+            gpus: vec![],
+            sensors: vec![],
+            notes: vec![],
+            smart: Default::default(),
+            tpm: ltaskmgr_monitor::tpm::Report {
+                devices: vec![ltaskmgr_monitor::tpm::Device {
+                    name: "tpm0".into(),
+                    fields: vec![("TPM 版本".into(), "2.0".into())],
+                    notes: vec!["权限不足，固件版本未读取".into()],
+                }],
+                notes: Vec::new(),
+            },
+            buses: Default::default(),
+        });
+        let text = app
+            .system_info(80)
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<String>();
+        assert!(text.contains("TPM · 设备与固件"));
+        assert!(text.contains("TPM 版本：2.0"));
+        assert!(text.contains("型号描述：N/A"));
+        assert!(text.contains("权限不足"));
+    }
+
     #[test]
     fn bus_collapse_and_search_preserve_paths_and_state_after_refresh() {
         use ltaskmgr_monitor::buses::{Device, State};
@@ -2070,6 +2170,7 @@ mod tests {
             sensors: vec![],
             notes: vec![],
             smart: Default::default(),
+            tpm: Default::default(),
             buses: state,
         });
         app.input(Key::Char('7'), 100, 30);

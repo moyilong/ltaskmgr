@@ -11,9 +11,9 @@ Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和
 - **传感器**：温度 / 电压 / 电流 / 功率 / 风扇读数，以及上限进度条和超限提示。支持独立滚动，切换页面保留各页位置。
 - **网卡**：按接口分别显示 MAC、IPv4/IPv6、OUI 厂商、连接速率和 RX/TX 收发曲线。
 - **硬盘**：磁盘容量与空闲空间、读写曲线，以及按物理磁盘展示的 SATA SMART 属性表和 NVMe 健康日志，包括温度、通电时间、累计读写量、寿命用量、备用空间、介质错误、错误日志与原始属性。
-- **系统信息**：CPU 型号、厂商、架构、物理/逻辑核心数、系统报告的逐核心频率、内存速率、型号和容量（系统提供时），以及 Spectre / Meltdown 等漏洞的系统缓解状态。每条内存、每个漏洞采用同行显示，较长的缓解状态自动换行。指令集列出当前架构全部已接入的检测项，仅支持的项目显示 ✔，不支持的保留名称，并汇总数量；结果以当前进程可用性为准。
+- **系统信息**：CPU 型号、厂商、架构、物理/逻辑核心数、系统报告的逐核心频率、内存速率、型号和容量（系统提供时）、TPM 设备/固件信息，以及 Spectre / Meltdown 等漏洞的系统缓解状态。每条内存、每个漏洞采用同行显示，较长的缓解状态自动换行。指令集列出当前架构全部已接入的检测项，仅支持的项目显示 ✔，不支持的保留名称，并汇总数量；结果以当前进程可用性为准。
 - **总线**：按系统报告的父子关系绘制设备树，显示名称、型号、硬件 ID、设备地址、驱动和类型。PCIe 设备显示当前协商代际/通道数与最大能力，例如 `PCIe 4.0 ×16`，同时保留 GT/s 原始链路速率。
-- **工具**：内置 SMB、NTP、WOL、TPM、ZFS、Btrfs 和 MD RAID（mdadm）工具。显示本机连接、TPM 硬件信息、存储池/卷/设备关系、RAID 布局和错误状态；工具按需打开，缺少外部依赖时自动隐藏对应入口。Windows SMB 使用原生接口；NTP 支持预览偏差并确认设置系统时间，WOL 支持按 MAC 发送网络唤醒包。
+- **工具**：内置 SMB、NTP、WOL、ZFS、Btrfs 和 MD RAID（mdadm）工具。显示本机连接、存储池/卷/设备关系、RAID 布局和错误状态；工具按需打开，缺少外部依赖时自动隐藏对应入口。Windows SMB 使用原生接口；NTP 支持预览偏差并确认设置系统时间，WOL 支持按 MAC 发送网络唤醒包。
 
 采样在后台线程执行；界面可独立响应输入。资源页支持滚动，不限制磁盘、GPU 或传感器数量。无权限或驱动未提供的数据会显示 `N/A` 或说明，不生成模拟读数。
 
@@ -32,6 +32,8 @@ Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和
 内存型号（料号）、速率和容量通过 Windows 固件表、Linux SMBIOS 表或 macOS IOKit 获取，不调用 dmidecode、WMI 命令或 system_profiler。每条内存按“DIMM x  速率：XXX MT/s  型号：XXX  容量：XXX”显示，缺失字段显示 N/A。SMBIOS 优先显示配置速率（MT/s），其次显示标称速率；容量按每条内存的实际报告值读取，支持扩展容量字段，不用总内存平均推算。Linux 固件表可能需要适当读取权限。
 
 CPU 信息使用现有系统采集和 Rust 原生指令检测，不增加依赖包或外部命令。Linux 漏洞状态直接读取内核 vulnerabilities 目录，包含 Spectre、Meltdown 及该内核公开的其他条目。Windows 使用原生系统查询读取 Spectre v2 / Meltdown 缓解状态；未提供的项目（包括 macOS 未接入的状态）显示未知，不通过型号猜测安全性。显示缓解状态不等同于安全审计。
+
+系统信息页显示系统实际导出的 TPM 型号/厂商描述、TPM 1.2/2.0 版本、规范修订、固件版本和授权/启用状态。Windows 使用 TPM Base Services，Linux 使用 sysfs 与 TPM 设备节点，型号结合 SMBIOS Type 43；不依赖外部工具。启动采集器时读取一次，不在系统信息页轮询。权限不足或字段未导出时保留未知状态；macOS 没有标准 TPM 查询接口，Secure Enclave 不作为 TPM 展示。
 
 Linux GPU 后台尝试通过系统 D-Bus 查询 switcheroo-control，读取 GPU 列表、默认 GPU 和服务提供的属性，通过 PCI 地址匹配设备。动态使用系统现有的 libsystemd，不需要 D-Bus Rust 包或命令行工具；服务/库缺失时继续使用原有采集。switcheroo-control 通常不提供使用率和温度，这些指标仍从原有系统接口读取。
 
@@ -140,13 +142,10 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 | Windows 系统工具 | `↑↓` / `Enter` / `y` | 选择操作 / 预览 / 确认执行 WSL2、远程桌面或单项/批量应用卸载 |
 | Windows 系统工具 | `r` / `d` / `Esc` | 刷新状态 / 完整详情与输出 / 返回；确认页 Enter 取消 |
 | WOL | `s` / `Esc` | 发送一次唤醒包 / 返回工具列表 |
-| TPM | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新 / 滚动 / 翻页 / 返回工具列表 |
 
 搜索和确认时，普通字母按当前输入模式处理；`Ctrl+C` 始终退出。进程选择按 PID + 启动时间保持，避免排序刷新时误操作邻近行。
 
 ## 可选工具
-
-TPM 工具显示系统实际导出的型号/厂商描述、TPM 1.2/2.0 版本、规范修订、固件版本和授权/启用状态。Windows 使用 TPM Base Services，Linux 使用 sysfs 与 TPM 设备节点，型号结合 SMBIOS Type 43；不依赖外部工具。打开时读取，`r` 手动刷新，不定时轮询。权限不足或字段未导出时保留未知状态；macOS 没有标准 TPM 查询接口，Secure Enclave 不作为 TPM 展示。
 
 WOL 工具使用原生 UDP，兼容 Linux、Windows、macOS，无外部依赖。填写目标网卡 MAC（冒号、短横线或连续 12 位十六进制），默认目标 `255.255.255.255:9`；可改为子网广播地址，并指定本机网卡 IPv4。`Enter` 保存字段，`s` 才发送一次 Magic Packet，打开页面和刷新不会发送。成功提示只表示数据包已发出，不能确认设备已经开机；目标设备需要启用固件/网卡 WOL，广播需能到达目标网络。
 
@@ -213,7 +212,7 @@ src/json.rs       CLI / C ABI 共用的 JSON schema
 src/ffi.rs        C ABI 句柄、JSON 输出与内存释放
 src/terminal.rs   Windows Console / Unix termios 与终端恢复
 src/ui.rs         八个 Tab、键盘操作、图表和布局
-src/tools/        内部可选工具注册、异步查询、SMB、NTP、WOL、TPM、ZFS、Btrfs 与 MD RAID
+src/tools/        内部可选工具注册、异步查询、SMB、NTP、WOL、ZFS、Btrfs 与 MD RAID
 src/buses/        原生总线设备树与 PCIe 链路属性
 src/collector.rs  跨平台采集线程与进程操作
 src/hardware.rs   Linux hwmon

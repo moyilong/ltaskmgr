@@ -4,7 +4,10 @@ use crate::{
 };
 use std::{
     net::IpAddr,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::AtomicBool,
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -57,6 +60,7 @@ pub struct Collector {
     previous: Instant,
     notes: Vec<String>,
     smart: crate::smart::Monitor,
+    tpm: crate::tpm::Report,
     hardware: crate::hardware_info::Probe,
     oui: crate::oui::Database,
     buses: crate::buses::Probe,
@@ -90,6 +94,7 @@ impl Collector {
         );
         let users = optional(Users::new_with_refreshed_list(), "用户", &mut notes);
         let hardware = crate::hardware_info::Probe::new(&system);
+        let tpm = read_tpm_once();
         Ok(Self {
             system,
             disks,
@@ -100,6 +105,7 @@ impl Collector {
             previous: Instant::now(),
             notes,
             smart: crate::smart::Monitor::new(),
+            tpm,
             hardware,
             oui: crate::oui::Database::new(),
             buses: crate::buses::Probe::new(),
@@ -297,9 +303,18 @@ impl Collector {
             sensors,
             notes: self.notes.clone(),
             smart: self.smart.state(),
+            tpm: self.tpm.clone(),
             buses: self.buses.sample(),
         }
     }
+}
+
+fn read_tpm_once() -> crate::tpm::Report {
+    let stop = AtomicBool::new(false);
+    crate::tpm::read(&stop).unwrap_or_else(|error| crate::tpm::Report {
+        devices: Vec::new(),
+        notes: vec![format!("TPM 读取失败：{error}")],
+    })
 }
 
 impl Collector {

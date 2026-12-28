@@ -1,14 +1,17 @@
 //! Read-only TPM discovery and GetCapability queries. No provisioning commands.
 #[cfg(any(target_os = "linux", test))]
+#[path = "tpm/linux.rs"]
 mod linux;
 #[cfg(any(target_os = "linux", windows, test))]
+#[path = "tpm/protocol.rs"]
 mod protocol;
 #[cfg(windows)]
+#[path = "tpm/windows.rs"]
 mod windows;
 
 use std::sync::atomic::AtomicBool;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Device {
     pub name: String,
     pub fields: Vec<(String, String)>,
@@ -32,7 +35,7 @@ impl Device {
             .map(|(_, value)| value.as_str())
     }
 }
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Report {
     pub devices: Vec<Device>,
     pub notes: Vec<String>,

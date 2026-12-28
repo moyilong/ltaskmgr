@@ -26,6 +26,7 @@ ltaskmgr --jsonl --interval 500 --count 2
 | `gpus` | GPU 身份、使用率、显存、温度、默认/独立显卡标志 |
 | `sensors` | 名称、类型、数值、单位、上限 |
 | `smart` | `loading`、状态消息、设备、健康状态、指标、ATA 属性及错误 |
+| `tpm` | TPM 设备、字段列表和读取诊断；不可用时为空列表或 notes |
 | `buses` | `devices` 设备列表、枚举错误；每个设备含 `id` / `parent_id`、名称、型号、硬件 ID、驱动、总线、类型及 PCIe 当前/最大链路 |
 | `notes` | 部分采集源不可用等诊断信息 |
 
@@ -34,6 +35,8 @@ ltaskmgr --jsonl --interval 500 --count 2
 SMART 在后台更新，首条可能仍为 `loading: true`，无需阻塞整个采集。SMART 权限和后端与 TUI 一致：Linux 使用 SG_IO / NVMe ioctl，Windows 使用 DeviceIoControl，macOS 使用 IOKit SMART 接口；不调用外部 SMART 工具。macOS SDK 缺少 NVMe SMART 头文件时使用内置兼容声明，运行时仍需要驱动提供 SMART 接口。进程命令行、网卡地址及磁盘序列号也是采集输出的一部分。ATA 扩展错误/自检日志与设备统计页尚未接入，未知单位的厂商计数器只保留原始值。
 
 总线拓扑每 10 秒刷新一次，`id` 与 `parent_id` 用于重建设备树；父设备不可见时可将该设备作为根节点。`pcie_current` / `pcie_maximum` 为可空对象，包含 `generation`（如 4）、`width`（如 16）和 `speed_gt_per_second`（如 16）。缺失链路信息为 null，不能据此判定设备属于传统 PCI。macOS 当前未读取 PCIe 链路状态。
+
+TPM 信息在采集器创建时读取一次，使用与 TUI 系统信息页相同的只读后端。Windows 使用 TPM Base Services，Linux 使用 sysfs 和 TPM 设备节点；macOS 没有标准 TPM 查询接口时通过 notes 说明。字段值保留系统报告的文本和原始固件表来源，不推断 Windows 11、BitLocker 或安全启动结论。
 
 ## 构建与 C 调用
 

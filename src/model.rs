@@ -81,6 +81,7 @@ pub struct Snapshot {
     pub sensors: Vec<Sensor>,
     pub notes: Vec<String>,
     pub smart: crate::smart::State,
+    pub tpm: crate::tpm::Report,
     pub buses: crate::buses::State,
 }
 
@@ -332,6 +333,7 @@ mod tests {
             sensors: Vec::new(),
             notes: Vec::new(),
             smart: crate::smart::State::default(),
+            tpm: crate::tpm::Report::default(),
             buses: crate::buses::State::default(),
         };
         let mut history = History::default();
@@ -391,6 +393,7 @@ mod tests {
             sensors: Vec::new(),
             notes: Vec::new(),
             smart: crate::smart::State::default(),
+            tpm: crate::tpm::Report::default(),
             buses: crate::buses::State::default(),
         };
         let mut history = History::new(Duration::from_secs(5));

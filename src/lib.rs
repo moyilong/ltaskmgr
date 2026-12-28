@@ -15,6 +15,8 @@ mod linux_disks;
 pub mod model;
 mod oui;
 pub mod smart;
+#[path = "tools/tpm.rs"]
+pub mod tpm;
 
 use std::time::{Duration, Instant};
 
