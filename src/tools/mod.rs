@@ -425,7 +425,9 @@ impl Tools {
                     self.confirming = false;
                     self.message = "已取消设置时间".into();
                 }
-                Key::Char('q') => return false,
+                Key::Char('q') | Key::Tab | Key::Function(1..=8) | Key::Char('1'..='8') => {
+                    return false;
+                }
                 _ => {}
             }
             return true;

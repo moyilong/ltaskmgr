@@ -404,7 +404,7 @@ impl Form {
                     Input::Handled
                 }
                 // Leaving via a global key invalidates a pending confirmation.
-                Key::Tab | Key::Quit | Key::Char('q' | '1'..='8') => {
+                Key::Tab | Key::Quit | Key::Function(1..=8) | Key::Char('q' | '1'..='8') => {
                     self.confirming = None;
                     Input::Unhandled
                 }

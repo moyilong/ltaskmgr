@@ -3,6 +3,7 @@ use crate::{
     model::{Gpu, Identity, Network, Process, Sensor, Snapshot, rate},
 };
 use std::{
+    net::IpAddr,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -187,23 +188,27 @@ impl Collector {
             .as_ref()
             .map(|nets| {
                 nets.iter()
-                    .map(|(name, network)| Network {
-                        name: name.to_string_lossy().into_owned(),
-                        mac: if network.mac_address().0 == [0; 6] {
-                            "N/A".into()
-                        } else {
-                            network.mac_address().to_string()
-                        },
-                        ips: network
+                    .map(|(name, network)| {
+                        let mut ips: Vec<_> = network
                             .ip_networks()
                             .iter()
                             .map(ToString::to_string)
-                            .collect(),
-                        vendor: self.oui.vendor(network.mac_address().0),
-                        receive_link: network.receive_link_speed().filter(|n| *n > 0),
-                        transmit_link: network.transmit_link_speed().filter(|n| *n > 0),
-                        recv: Some(rate(network.received(), 0, elapsed)),
-                        sent: Some(rate(network.transmitted(), 0, elapsed)),
+                            .collect();
+                        sort_ip_strings(&mut ips);
+                        Network {
+                            name: name.to_string_lossy().into_owned(),
+                            mac: if network.mac_address().0 == [0; 6] {
+                                "N/A".into()
+                            } else {
+                                network.mac_address().to_string()
+                            },
+                            ips,
+                            vendor: self.oui.vendor(network.mac_address().0),
+                            receive_link: network.receive_link_speed().filter(|n| *n > 0),
+                            transmit_link: network.transmit_link_speed().filter(|n| *n > 0),
+                            recv: Some(rate(network.received(), 0, elapsed)),
+                            sent: Some(rate(network.transmitted(), 0, elapsed)),
+                        }
                     })
                     .collect()
             })
@@ -335,6 +340,23 @@ impl Collector {
 
     pub fn wait_for_smart(&self, timeout: Duration) {
         self.smart.wait(timeout);
+    }
+}
+
+fn sort_ip_strings(ips: &mut [String]) {
+    ips.sort_by(|a, b| ip_sort_key(a).cmp(&ip_sort_key(b)).then_with(|| a.cmp(b)));
+}
+
+fn ip_sort_key(value: &str) -> (u8, [u8; 16]) {
+    let address = value.split('/').next().unwrap_or(value);
+    match address.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let mut bytes = [0; 16];
+            bytes[..4].copy_from_slice(&ip.octets());
+            (4, bytes)
+        }
+        Ok(IpAddr::V6(ip)) => (6, ip.octets()),
+        Err(_) => (u8::MAX, [0; 16]),
     }
 }
 
@@ -569,6 +591,27 @@ mod tests {
                 11
             )
             .is_err()
+        );
+    }
+    #[test]
+    fn sorts_network_ips_by_address_family_and_value() {
+        let mut ips = vec![
+            "fe80::2/64".to_string(),
+            "10.0.0.10/24".to_string(),
+            "10.0.0.2/24".to_string(),
+            "2001:db8::1/64".to_string(),
+            "192.168.1.1/24".to_string(),
+        ];
+        sort_ip_strings(&mut ips);
+        assert_eq!(
+            ips,
+            [
+                "10.0.0.2/24",
+                "10.0.0.10/24",
+                "192.168.1.1/24",
+                "2001:db8::1/64",
+                "fe80::2/64"
+            ]
         );
     }
     #[test]

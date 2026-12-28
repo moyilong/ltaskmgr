@@ -9,6 +9,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
+    Function(u8),
     Tab,
     Escape,
     Enter,
@@ -182,6 +183,18 @@ mod platform {
                         }
                     }
                     return Ok(match sequence.as_slice() {
+                        b"P" | b"11~" => Some(Key::Function(1)),
+                        b"Q" | b"12~" => Some(Key::Function(2)),
+                        b"R" | b"13~" => Some(Key::Function(3)),
+                        b"S" | b"14~" => Some(Key::Function(4)),
+                        b"15~" => Some(Key::Function(5)),
+                        b"17~" => Some(Key::Function(6)),
+                        b"18~" => Some(Key::Function(7)),
+                        b"19~" => Some(Key::Function(8)),
+                        b"20~" => Some(Key::Function(9)),
+                        b"21~" => Some(Key::Function(10)),
+                        b"23~" => Some(Key::Function(11)),
+                        b"24~" => Some(Key::Function(12)),
                         b"A" => Some(Key::Up),
                         b"B" => Some(Key::Down),
                         b"C" => Some(Key::Right),
@@ -353,6 +366,7 @@ mod platform {
                     0x09 => Key::Tab,
                     0x0d => Key::Enter,
                     0x08 => Key::Backspace,
+                    0x70..=0x7b => Key::Function((key.wVirtualKeyCode - 0x6f) as u8),
                     _ if code == 3 => Key::Quit,
                     _ if (0xd800..=0xdbff).contains(&code) => {
                         self.surrogate = Some(code);

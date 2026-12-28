@@ -804,6 +804,9 @@ impl App {
             });
         }
     }
+    fn set_tab(&mut self, index: usize) {
+        self.tab = index.min(7);
+    }
     pub fn input(&mut self, key: Key, width: usize, height: usize) -> Effect {
         if key == Key::Quit {
             return Effect::Quit;
@@ -873,14 +876,14 @@ impl App {
         match key {
             Key::Char('q') => return Effect::Quit,
             Key::Tab => self.tab = (self.tab + 1) % 8,
-            Key::Char('1') => self.tab = 0,
-            Key::Char('2') => self.tab = 1,
-            Key::Char('3') => self.tab = 2,
-            Key::Char('4') => self.tab = 3,
-            Key::Char('5') => self.tab = 4,
-            Key::Char('6') => self.tab = 5,
-            Key::Char('7') => self.tab = 6,
-            Key::Char('8') => self.tab = 7,
+            Key::Char('1') | Key::Function(1) => self.set_tab(0),
+            Key::Char('2') | Key::Function(2) => self.set_tab(1),
+            Key::Char('3') | Key::Function(3) => self.set_tab(2),
+            Key::Char('4') | Key::Function(4) => self.set_tab(3),
+            Key::Char('5') | Key::Function(5) => self.set_tab(4),
+            Key::Char('6') | Key::Function(6) => self.set_tab(5),
+            Key::Char('7') | Key::Function(7) => self.set_tab(6),
+            Key::Char('8') | Key::Function(8) => self.set_tab(7),
             Key::Char('?') => self.help = true,
             Key::Char(' ') => {
                 self.paused = !self.paused;
@@ -1133,7 +1136,10 @@ impl App {
         if data.networks.is_empty() {
             rows.push(line("暂无网卡数据", Style::Muted));
         }
-        for network in &data.networks {
+        for (index, network) in data.networks.iter().enumerate() {
+            if index > 0 {
+                rows.push(line("─".repeat(width), Style::Normal));
+            }
             rows.push(line(&network.name, Style::Purple));
             let link_speed = |value: Option<u64>| {
                 let Some(value) = value else {
@@ -1199,7 +1205,6 @@ impl App {
                 format!("网络图纵轴自动缩放：0–{}/s", bytes(maximum)),
                 Style::Muted,
             ));
-            rows.push(line("", Style::Normal));
         }
         rows.push(line("", Style::Normal));
         rows.extend(
@@ -1681,7 +1686,7 @@ impl App {
             rows.extend([
                 line("快捷键 · 按任意键返回", Style::Header),
                 line(
-                    "Tab / 1–8     切换 Tab       Space 暂停/恢复刷新",
+                    "Tab / 1–8 / F1–F8 切换 Tab   Space 暂停/恢复刷新",
                     Style::Normal,
                 ),
                 line(
@@ -1974,6 +1979,55 @@ mod tests {
         assert_eq!(app.tab, 7);
         app.input(Key::Tab, 100, 30);
         assert_eq!(app.tab, 0);
+        app.input(Key::Function(8), 100, 30);
+        assert_eq!(app.tab, 7);
+        app.input(Key::Function(1), 100, 30);
+        assert_eq!(app.tab, 0);
+    }
+
+    #[test]
+    fn network_cards_are_separated_by_a_rule() {
+        let mut app = App::new(Duration::from_secs(1));
+        app.update(Snapshot {
+            at: std::time::Instant::now(),
+            cpu: 0.0,
+            cores: vec![],
+            cpu_info: Default::default(),
+            memory_modules: vec![],
+            memory_used: 0,
+            memory_total: 0,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![
+                crate::model::Network {
+                    name: "eth0".into(),
+                    mac: "N/A".into(),
+                    ips: vec!["192.168.1.2/24".into()],
+                    vendor: "未知".into(),
+                    ..Default::default()
+                },
+                crate::model::Network {
+                    name: "wlan0".into(),
+                    mac: "N/A".into(),
+                    ips: vec!["10.0.0.2/24".into()],
+                    vendor: "未知".into(),
+                    ..Default::default()
+                },
+            ],
+            processes: vec![],
+            disks: vec![],
+            gpus: vec![],
+            sensors: vec![],
+            notes: vec![],
+            smart: Default::default(),
+            buses: Default::default(),
+        });
+        let rows = app.networks(60);
+        let second = rows
+            .iter()
+            .position(|row| row.text.contains("wlan0"))
+            .unwrap();
+        assert!(rows[second - 1].text.contains("────────"));
     }
     #[test]
     fn bus_collapse_and_search_preserve_paths_and_state_after_refresh() {
