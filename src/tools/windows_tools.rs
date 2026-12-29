@@ -5,14 +5,14 @@ use crate::{
 };
 use std::sync::atomic::AtomicBool;
 
-const APPS: [(&str, &str); 8] = [
+const APPS: [(&str, &str); 7] = [
     ("Copilot", "Microsoft.Copilot"),
     ("微软电脑管家", "Microsoft.MicrosoftPCManager"),
     ("Clipchamp", "Clipchamp.Clipchamp"),
     ("资讯", "Microsoft.BingNews"),
     ("天气", "Microsoft.BingWeather"),
     ("微软纸牌合集", "Microsoft.MicrosoftSolitaireCollection"),
-    ("Xbox Game Bar", "Microsoft.XboxGamingOverlay"),
+    // ("Xbox Game Bar", "Microsoft.XboxGamingOverlay"),
     ("Microsoft 365 / Office Hub", "Microsoft.MicrosoftOfficeHub"),
 ];
 const APP_ACTION_START: usize = 7;
