@@ -1,6 +1,7 @@
 mod command;
 mod disk_test;
 mod dmesg;
+mod language_init;
 mod license;
 mod ntp;
 mod rdp_cert;
@@ -37,6 +38,7 @@ enum Kind {
     License,
     DiskTest,
     Dmesg,
+    LanguageInit,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -61,6 +63,7 @@ enum ResultData {
     License(String),
     DiskTest(String),
     Dmesg(dmesg::Snapshot),
+    LanguageInit(String),
 }
 struct Job {
     kind: Kind,
@@ -112,6 +115,8 @@ pub struct Tools {
     disk_test: disk_test::Form,
     dmesg_path: Option<std::path::PathBuf>,
     dmesg: dmesg::Form,
+    language_backends: language_init::Backends,
+    language_init: language_init::Form,
 }
 
 impl Tools {
@@ -154,6 +159,13 @@ impl Tools {
                 kind: Kind::Dmesg,
                 title: "Kernel dmesg",
                 description: "实时查看内核日志、滚动浏览",
+            });
+        }
+        if tools.language_backends.any() {
+            tools.entries.push(Entry {
+                kind: Kind::LanguageInit,
+                title: "语言项目快速初始化",
+                description: "创建 Node.js、Python 或 Rust 项目",
             });
         }
         tools
@@ -204,6 +216,7 @@ impl Tools {
                 description: "Linux 软件 RAID、成员关系、故障与同步进度",
             });
         }
+        let language_backends = language_init::Backends::detect();
         Self {
             entries,
             backend,
@@ -231,6 +244,8 @@ impl Tools {
             disk_test: disk_test::Form::new(),
             dmesg_path: None,
             dmesg: dmesg::Form::new(),
+            language_init: language_init::Form::new(&language_backends),
+            language_backends,
         }
     }
 
@@ -280,6 +295,7 @@ impl Tools {
                     .ok_or("找不到 dmesg 命令".to_string())
                     .and_then(|path| dmesg::read(&path, &cancelled))
                     .map(ResultData::Dmesg),
+                Kind::LanguageInit => Err("请选择项目初始化操作".into()),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -393,6 +409,27 @@ impl Tools {
         });
     }
 
+    fn run_language_init(&mut self, request: language_init::Request) {
+        if self.job.is_some() {
+            return;
+        }
+        let backends = self.language_backends.clone();
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let _ = sender.send(
+                language_init::run(&request, &backends, &cancelled).map(ResultData::LanguageInit),
+            );
+        });
+        self.job = Some(Job {
+            kind: Kind::LanguageInit,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
     fn send_wol(&mut self, request: wol::Request) {
         if self.job.is_some() {
             return;
@@ -441,6 +478,7 @@ impl Tools {
                     Ok(ResultData::License(outcome)) => self.license.finish(Ok(outcome)),
                     Ok(ResultData::DiskTest(outcome)) => self.disk_test.finish(Ok(outcome)),
                     Ok(ResultData::Dmesg(snapshot)) => self.dmesg.finish(Ok(snapshot)),
+                    Ok(ResultData::LanguageInit(outcome)) => self.language_init.finish(Ok(outcome)),
                     Ok(ResultData::RdpCert(mode, outcome)) => {
                         self.rdp_cert.finish(mode, Ok(outcome))
                     }
@@ -459,6 +497,8 @@ impl Tools {
                             self.disk_test.finish(Err(error));
                         } else if kind == Kind::Dmesg {
                             self.dmesg.finish(Err(error));
+                        } else if kind == Kind::LanguageInit {
+                            self.language_init.finish(Err(error));
                         } else if kind == Kind::RdpCert {
                             self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
@@ -501,6 +541,24 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::LanguageInit) {
+            return match self
+                .language_init
+                .input(key, self.job.is_some(), &self.language_backends)
+            {
+                language_init::Input::Handled => true,
+                language_init::Input::Unhandled => false,
+                language_init::Input::Back => {
+                    self.page = None;
+                    self.scroll = 0;
+                    true
+                }
+                language_init::Input::Run(request) => {
+                    self.run_language_init(request);
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::Dmesg) {
             return match self.dmesg.input(key, height) {
                 dmesg::Input::Handled => true,
@@ -744,10 +802,19 @@ impl Tools {
             Some(Kind::License) => self.license.footer(),
             Some(Kind::DiskTest) => self.disk_test.footer(),
             Some(Kind::Dmesg) => self.dmesg.footer(),
+            Some(Kind::LanguageInit) => self.language_init.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::LanguageInit) {
+            return self.language_init.rows(
+                width,
+                height,
+                self.job.is_some(),
+                &self.language_backends,
+            );
+        }
         if self.page == Some(Kind::Dmesg) {
             return self.dmesg.rows(width, height, self.job.is_some());
         }
@@ -871,6 +938,7 @@ impl Tools {
                 Some(Kind::License) => unreachable!("License rows rendered above"),
                 Some(Kind::DiskTest) => unreachable!("Disk test rows rendered above"),
                 Some(Kind::Dmesg) => unreachable!("Dmesg rows rendered above"),
+                Some(Kind::LanguageInit) => unreachable!("Language init rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
