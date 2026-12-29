@@ -973,11 +973,9 @@ impl App {
             }
             Key::Char(c @ ('c' | 'm' | 'g')) if self.tab == 1 => {
                 let (_, anchors) = self.resources(width);
-                self.resource_scroll = anchors
-                    .iter()
-                    .find(|(key, _)| *key == c)
-                    .map(|(_, offset)| *offset)
-                    .unwrap_or(0);
+                if let Some((_, offset)) = anchors.iter().find(|(key, _)| *key == c) {
+                    self.resource_scroll = *offset;
+                }
             }
             Key::Char(c @ ('d' | 'h')) if self.tab == 4 => {
                 let (_, anchors) = self.disks(width);
@@ -1075,65 +1073,63 @@ impl App {
             ),
             Style::Normal,
         ));
-        rows.push(line("", Style::Normal));
-        anchors.push(('g', rows.len()));
-        sections.push((rows.len(), "GPU · 图形处理器"));
-        if data.gpus.is_empty() {
-            rows.push(line("暂无 GPU 数据", Style::Muted));
-        }
-        for gpu in &data.gpus {
-            rows.push(line(format!("{}  [{}]", gpu.name, gpu.id), Style::Purple));
-            if gpu.default_adapter == Some(true) || gpu.discrete.is_some() {
+        if !data.gpus.is_empty() {
+            rows.push(line("", Style::Normal));
+            anchors.push(('g', rows.len()));
+            sections.push((rows.len(), "GPU · 图形处理器"));
+            for gpu in &data.gpus {
+                rows.push(line(format!("{}  [{}]", gpu.name, gpu.id), Style::Purple));
+                if gpu.default_adapter == Some(true) || gpu.discrete.is_some() {
+                    rows.push(line(
+                        format!(
+                            "{}{}",
+                            if gpu.default_adapter == Some(true) {
+                                "默认 GPU  "
+                            } else {
+                                ""
+                            },
+                            gpu.discrete
+                                .map(|d| if d { "独立 GPU" } else { "集成 GPU" })
+                                .unwrap_or("")
+                        ),
+                        Style::Normal,
+                    ));
+                }
                 rows.push(line(
                     format!(
-                        "{}{}",
-                        if gpu.default_adapter == Some(true) {
-                            "默认 GPU  "
-                        } else {
-                            ""
-                        },
-                        gpu.discrete
-                            .map(|d| if d { "独立 GPU" } else { "集成 GPU" })
-                            .unwrap_or("")
+                        "温度 {}",
+                        gpu.temperature
+                            .map(|value| format!("{value:.1} °C"))
+                            .unwrap_or_else(|| "N/A".into())
                     ),
                     Style::Normal,
                 ));
-            }
-            rows.push(line(
-                format!(
-                    "温度 {}",
-                    gpu.temperature
-                        .map(|value| format!("{value:.1} °C"))
-                        .unwrap_or_else(|| "N/A".into())
-                ),
-                Style::Normal,
-            ));
-            rows.push(line(
-                format!(
-                    "使用率 {}   显存 {} / {}",
-                    gpu.usage
-                        .map(|v| format!("{v:.1}% {}", bar(v, 18)))
-                        .unwrap_or_else(|| "N/A".into()),
-                    gpu.used
-                        .map(|v| bytes(v as f64))
-                        .unwrap_or_else(|| "N/A".into()),
-                    gpu.total
-                        .map(|v| bytes(v as f64))
-                        .unwrap_or_else(|| "N/A".into())
-                ),
-                Style::Normal,
-            ));
-            for text in chart(
-                &self
-                    .history
-                    .buckets(&format!("gpu:{}", gpu.id), data.at, width),
-                100.0,
-                3,
-            ) {
-                rows.push(line(text, Style::Purple));
+                rows.push(line(
+                    format!(
+                        "使用率 {}   显存 {} / {}",
+                        gpu.usage
+                            .map(|v| format!("{v:.1}% {}", bar(v, 18)))
+                            .unwrap_or_else(|| "N/A".into()),
+                        gpu.used
+                            .map(|v| bytes(v as f64))
+                            .unwrap_or_else(|| "N/A".into()),
+                        gpu.total
+                            .map(|v| bytes(v as f64))
+                            .unwrap_or_else(|| "N/A".into())
+                    ),
+                    Style::Normal,
+                ));
+                for text in chart(
+                    &self
+                        .history
+                        .buckets(&format!("gpu:{}", gpu.id), data.at, width),
+                    100.0,
+                    3,
+                ) {
+                    rows.push(line(text, Style::Purple));
+                }
             }
         }
-        rows.push(line("", Style::Normal));
         let notes: Vec<_> = data
             .notes
             .iter()
@@ -1144,6 +1140,7 @@ impl App {
             })
             .collect();
         if !notes.is_empty() {
+            rows.push(line("", Style::Normal));
             sections.push((rows.len(), "采集状态"));
             rows.extend(notes.into_iter().map(|note| line(note, Style::Warning)));
         }
@@ -2181,6 +2178,46 @@ mod tests {
             .map(|row| row.text.as_str())
             .collect::<String>();
         assert!(text.contains("TPM 读取失败：访问权限不足"));
+    }
+
+    #[test]
+    fn resources_hide_absent_gpu_but_keep_collection_error() {
+        let mut app = App::new(Duration::from_secs(1));
+        app.update(Snapshot {
+            at: std::time::Instant::now(),
+            cpu: 0.0,
+            cores: vec![],
+            cpu_info: Default::default(),
+            memory_modules: vec![],
+            memory_used: 0,
+            memory_total: 0,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![],
+            processes: vec![],
+            disks: vec![],
+            gpus: vec![],
+            sensors: vec![],
+            notes: vec!["GPU: 设备枚举失败".into()],
+            smart: Default::default(),
+            tpm: Default::default(),
+            buses: Default::default(),
+        });
+        let (rows, anchors) = app.resources(80);
+        let text = rows.iter().map(|row| row.text.as_str()).collect::<String>();
+        assert!(!text.contains("GPU · 图形处理器"));
+        assert!(!anchors.iter().any(|(key, _)| *key == 'g'));
+        assert!(text.contains("GPU: 设备枚举失败"));
+
+        app.snapshot.as_mut().unwrap().gpus.push(crate::model::Gpu {
+            id: "gpu0".into(),
+            name: "测试 GPU".into(),
+            ..Default::default()
+        });
+        let (rows, anchors) = app.resources(80);
+        let text = rows.iter().map(|row| row.text.as_str()).collect::<String>();
+        assert!(text.contains("GPU · 图形处理器"));
+        assert!(anchors.iter().any(|(key, _)| *key == 'g'));
     }
 
     #[test]
