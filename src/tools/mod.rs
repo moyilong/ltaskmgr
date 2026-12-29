@@ -5,6 +5,7 @@ mod language_init;
 mod license;
 mod ntp;
 mod rdp_cert;
+mod runtime_install;
 mod smb;
 mod storage;
 mod windows_tools;
@@ -39,6 +40,9 @@ enum Kind {
     DiskTest,
     Dmesg,
     LanguageInit,
+    InstallNode,
+    InstallPython,
+    InstallRust,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -46,6 +50,14 @@ impl Kind {
             self,
             Self::Smb | Self::Zfs | Self::Btrfs | Self::Mdadm | Self::Dmesg
         )
+    }
+    fn install_language(self) -> Option<runtime_install::Language> {
+        match self {
+            Self::InstallNode => Some(runtime_install::Language::Node),
+            Self::InstallPython => Some(runtime_install::Language::Python),
+            Self::InstallRust => Some(runtime_install::Language::Rust),
+            _ => None,
+        }
     }
 }
 struct Entry {
@@ -64,6 +76,7 @@ enum ResultData {
     DiskTest(String),
     Dmesg(dmesg::Snapshot),
     LanguageInit(String),
+    Install(runtime_install::Language, String),
 }
 struct Job {
     kind: Kind,
@@ -117,6 +130,8 @@ pub struct Tools {
     dmesg: dmesg::Form,
     language_backends: language_init::Backends,
     language_init: language_init::Form,
+    install_backend: Option<runtime_install::Backend>,
+    install_forms: [runtime_install::Form; 3],
 }
 
 impl Tools {
@@ -167,6 +182,20 @@ impl Tools {
                 title: "空项目初始化工具",
                 description: "创建 Node.js、Python 或 Rust 项目",
             });
+        }
+        tools.install_backend = runtime_install::Backend::detect();
+        if tools.install_backend.is_some() {
+            for (kind, title) in [
+                (Kind::InstallNode, "Node.js 安装工具"),
+                (Kind::InstallPython, "Python 安装工具"),
+                (Kind::InstallRust, "Rust 安装工具"),
+            ] {
+                tools.entries.push(Entry {
+                    kind,
+                    title,
+                    description: "使用本机包管理器安装运行环境（需确认）",
+                });
+            }
         }
         tools
     }
@@ -246,6 +275,12 @@ impl Tools {
             dmesg: dmesg::Form::new(),
             language_init: language_init::Form::new(&language_backends),
             language_backends,
+            install_backend: None,
+            install_forms: [
+                runtime_install::Form::new(runtime_install::Language::Node),
+                runtime_install::Form::new(runtime_install::Language::Python),
+                runtime_install::Form::new(runtime_install::Language::Rust),
+            ],
         }
     }
 
@@ -296,6 +331,9 @@ impl Tools {
                     .and_then(|path| dmesg::read(&path, &cancelled))
                     .map(ResultData::Dmesg),
                 Kind::LanguageInit => Err("请选择项目初始化操作".into()),
+                Kind::InstallNode | Kind::InstallPython | Kind::InstallRust => {
+                    Err("请选择安装操作".into())
+                }
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -430,6 +468,35 @@ impl Tools {
         });
     }
 
+    fn run_install(&mut self, language: runtime_install::Language) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(backend) = self.install_backend.clone() else {
+            return;
+        };
+        let kind = match language {
+            runtime_install::Language::Node => Kind::InstallNode,
+            runtime_install::Language::Python => Kind::InstallPython,
+            runtime_install::Language::Rust => Kind::InstallRust,
+        };
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let _ = sender.send(
+                runtime_install::run(language, &backend, &cancelled)
+                    .map(|message| ResultData::Install(language, message)),
+            );
+        });
+        self.job = Some(Job {
+            kind,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
     fn send_wol(&mut self, request: wol::Request) {
         if self.job.is_some() {
             return;
@@ -479,6 +546,9 @@ impl Tools {
                     Ok(ResultData::DiskTest(outcome)) => self.disk_test.finish(Ok(outcome)),
                     Ok(ResultData::Dmesg(snapshot)) => self.dmesg.finish(Ok(snapshot)),
                     Ok(ResultData::LanguageInit(outcome)) => self.language_init.finish(Ok(outcome)),
+                    Ok(ResultData::Install(language, outcome)) => {
+                        self.install_forms[language.index()].finish(Ok(outcome))
+                    }
                     Ok(ResultData::RdpCert(mode, outcome)) => {
                         self.rdp_cert.finish(mode, Ok(outcome))
                     }
@@ -499,6 +569,8 @@ impl Tools {
                             self.dmesg.finish(Err(error));
                         } else if kind == Kind::LanguageInit {
                             self.language_init.finish(Err(error));
+                        } else if let Some(language) = kind.install_language() {
+                            self.install_forms[language.index()].finish(Err(error));
                         } else if kind == Kind::RdpCert {
                             self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
@@ -541,6 +613,21 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if let Some(language) = self.page.and_then(Kind::install_language) {
+            return match self.install_forms[language.index()].input(key, self.job.is_some()) {
+                runtime_install::Input::Handled => true,
+                runtime_install::Input::Unhandled => false,
+                runtime_install::Input::Back => {
+                    self.page = None;
+                    self.scroll = 0;
+                    true
+                }
+                runtime_install::Input::Run => {
+                    self.run_install(language);
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::LanguageInit) {
             return match self
                 .language_init
@@ -803,10 +890,23 @@ impl Tools {
             Some(Kind::DiskTest) => self.disk_test.footer(),
             Some(Kind::Dmesg) => self.dmesg.footer(),
             Some(Kind::LanguageInit) => self.language_init.footer(),
+            Some(Kind::InstallNode) => self.install_forms[0].footer(),
+            Some(Kind::InstallPython) => self.install_forms[1].footer(),
+            Some(Kind::InstallRust) => self.install_forms[2].footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if let Some(language) = self.page.and_then(Kind::install_language)
+            && let Some(backend) = &self.install_backend
+        {
+            return self.install_forms[language.index()].rows(
+                width,
+                height,
+                self.job.is_some(),
+                backend,
+            );
+        }
         if self.page == Some(Kind::LanguageInit) {
             return self.language_init.rows(
                 width,
@@ -939,6 +1039,9 @@ impl Tools {
                 Some(Kind::DiskTest) => unreachable!("Disk test rows rendered above"),
                 Some(Kind::Dmesg) => unreachable!("Dmesg rows rendered above"),
                 Some(Kind::LanguageInit) => unreachable!("Language init rows rendered above"),
+                Some(Kind::InstallNode | Kind::InstallPython | Kind::InstallRust) => {
+                    unreachable!("Install rows rendered above")
+                }
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
