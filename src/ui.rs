@@ -1591,37 +1591,48 @@ impl App {
             }
             rows.push(line(text, style));
         }
-        sections.push((rows.len(), "TPM · 设备与固件"));
-        if data.tpm.devices.is_empty() && data.tpm.notes.is_empty() {
-            rows.push(line("TPM N/A", Style::Muted));
-        }
-        for (index, device) in data.tpm.devices.iter().enumerate() {
-            if index > 0 {
-                rows.push(line("", Style::Normal));
+        let no_tpm =
+            data.tpm.notes.iter().any(|note| {
+                note == "未发现系统导出的 TPM 设备" || note.contains("未检测到可用 TPM")
+            });
+        let show_tpm = if no_tpm {
+            data.tpm
+                .devices
+                .iter()
+                .any(|device| !device.name.contains("仅 SMBIOS 固件记录"))
+        } else {
+            !data.tpm.devices.is_empty() || !data.tpm.notes.is_empty()
+        };
+        if show_tpm {
+            sections.push((rows.len(), "TPM · 设备与固件"));
+            for (index, device) in data.tpm.devices.iter().enumerate() {
+                if index > 0 {
+                    rows.push(line("", Style::Normal));
+                }
+                rows.push(line(&device.name, Style::Purple));
+                for (label, value) in &device.fields {
+                    wrapped_rows(
+                        &format!("{label}：{value}"),
+                        width.saturating_sub(4),
+                        Style::Normal,
+                        &mut rows,
+                    );
+                }
+                if !device.fields.iter().any(|(label, _)| {
+                    matches!(
+                        label.as_str(),
+                        "型号描述（SMBIOS）" | "厂商描述" | "设备描述"
+                    )
+                }) {
+                    rows.push(line("型号描述：N/A", Style::Muted));
+                }
+                for note in &device.notes {
+                    wrapped_rows(note, width.saturating_sub(4), Style::Warning, &mut rows);
+                }
             }
-            rows.push(line(&device.name, Style::Purple));
-            for (label, value) in &device.fields {
-                wrapped_rows(
-                    &format!("{label}：{value}"),
-                    width.saturating_sub(4),
-                    Style::Normal,
-                    &mut rows,
-                );
+            for note in &data.tpm.notes {
+                wrapped_rows(note, width.saturating_sub(4), Style::Muted, &mut rows);
             }
-            if !device.fields.iter().any(|(label, _)| {
-                matches!(
-                    label.as_str(),
-                    "型号描述（SMBIOS）" | "厂商描述" | "设备描述"
-                )
-            }) {
-                rows.push(line("型号描述：N/A", Style::Muted));
-            }
-            for note in &device.notes {
-                wrapped_rows(note, width.saturating_sub(4), Style::Warning, &mut rows);
-            }
-        }
-        for note in &data.tpm.notes {
-            wrapped_rows(note, width.saturating_sub(4), Style::Muted, &mut rows);
         }
         frame_resources(rows, sections, Vec::new(), width).0
     }
@@ -2133,6 +2144,43 @@ mod tests {
         assert!(text.contains("TPM 版本：2.0"));
         assert!(text.contains("型号描述：N/A"));
         assert!(text.contains("权限不足"));
+
+        for notes in [
+            vec![],
+            vec!["未发现系统导出的 TPM 设备".into()],
+            vec!["TPM 设备信息读取：未检测到可用 TPM（TBS 0x8028400F）".into()],
+        ] {
+            app.snapshot.as_mut().unwrap().tpm = ltaskmgr_monitor::tpm::Report {
+                devices: vec![],
+                notes,
+            };
+            let text = app
+                .system_info(80)
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<String>();
+            assert!(!text.contains("TPM · 设备与固件"));
+        }
+
+        app.snapshot.as_mut().unwrap().tpm.devices = vec![ltaskmgr_monitor::tpm::Device {
+            name: "TPM 1 · 仅 SMBIOS 固件记录".into(),
+            ..Default::default()
+        }];
+        let text = app
+            .system_info(80)
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<String>();
+        assert!(!text.contains("TPM · 设备与固件"));
+
+        app.snapshot.as_mut().unwrap().tpm.devices.clear();
+        app.snapshot.as_mut().unwrap().tpm.notes = vec!["TPM 读取失败：访问权限不足".into()];
+        let text = app
+            .system_info(80)
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<String>();
+        assert!(text.contains("TPM 读取失败：访问权限不足"));
     }
 
     #[test]
