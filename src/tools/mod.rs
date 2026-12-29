@@ -1,4 +1,5 @@
 mod command;
+mod disk_test;
 mod license;
 mod ntp;
 mod rdp_cert;
@@ -33,6 +34,7 @@ enum Kind {
     Windows,
     RdpCert,
     License,
+    DiskTest,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -52,6 +54,7 @@ enum ResultData {
     Windows(windows_tools::Outcome),
     RdpCert(rdp_cert::Mode, rdp_cert::Outcome),
     License(String),
+    DiskTest(String),
 }
 struct Job {
     kind: Kind,
@@ -99,6 +102,7 @@ pub struct Tools {
     windows: windows_tools::Form,
     rdp_cert: rdp_cert::Form,
     license: license::Form,
+    disk_test: disk_test::Form,
 }
 
 impl Tools {
@@ -130,6 +134,11 @@ impl Tools {
                 description: "设置 KMS 主机、产品密钥、激活及查看许可计数",
             });
         }
+        tools.entries.push(Entry {
+            kind: Kind::DiskTest,
+            title: "磁盘循环写入测试",
+            description: "指定目录循环写入与验证、验证已有数据、保存速度 CSV",
+        });
         tools
     }
 
@@ -202,6 +211,7 @@ impl Tools {
             windows: windows_tools::Form::new(),
             rdp_cert: rdp_cert::Form::new(),
             license: license::Form::new(),
+            disk_test: disk_test::Form::new(),
         }
     }
 
@@ -245,6 +255,7 @@ impl Tools {
                 Kind::Wol => Err("WOL 需要手动发送".into()),
                 Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
                 Kind::License => Err("请选择许可查询或操作".into()),
+                Kind::DiskTest => Err("请选择磁盘测试操作".into()),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -326,6 +337,38 @@ impl Tools {
         });
     }
 
+    fn run_disk_test(&mut self, mode: disk_test::Mode) {
+        if self.job.is_some() {
+            return;
+        }
+        let request = match self.disk_test.request(mode) {
+            Ok(value) => value,
+            Err(error) => {
+                self.disk_test.error(error);
+                return;
+            }
+        };
+        if mode == disk_test::Mode::WriteVerify
+            && let Ok(mut state) = self.disk_test.progress.lock()
+        {
+            *state = disk_test::Progress::default();
+        }
+        let progress = Arc::clone(&self.disk_test.progress);
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let _ = sender
+                .send(disk_test::run(&request, &progress, &cancelled).map(ResultData::DiskTest));
+        });
+        self.job = Some(Job {
+            kind: Kind::DiskTest,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
     fn send_wol(&mut self, request: wol::Request) {
         if self.job.is_some() {
             return;
@@ -372,6 +415,7 @@ impl Tools {
                     Ok(ResultData::Wol(message)) => self.wol.finish(Ok(message)),
                     Ok(ResultData::Windows(outcome)) => self.windows.finish(Ok(outcome)),
                     Ok(ResultData::License(outcome)) => self.license.finish(Ok(outcome)),
+                    Ok(ResultData::DiskTest(outcome)) => self.disk_test.finish(Ok(outcome)),
                     Ok(ResultData::RdpCert(mode, outcome)) => {
                         self.rdp_cert.finish(mode, Ok(outcome))
                     }
@@ -386,6 +430,8 @@ impl Tools {
                             self.windows.finish(Err(error));
                         } else if kind == Kind::License {
                             self.license.finish(Err(error));
+                        } else if kind == Kind::DiskTest {
+                            self.disk_test.finish(Err(error));
                         } else if kind == Kind::RdpCert {
                             self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
@@ -422,6 +468,27 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::DiskTest) {
+            return match self.disk_test.input(key, self.job.is_some()) {
+                disk_test::Input::Handled => true,
+                disk_test::Input::Unhandled => false,
+                disk_test::Input::Back => {
+                    self.page = None;
+                    self.scroll = 0;
+                    true
+                }
+                disk_test::Input::Start(mode) => {
+                    self.run_disk_test(mode);
+                    true
+                }
+                disk_test::Input::Stop => {
+                    if let Some(job) = &self.job {
+                        job.stop.store(true, Ordering::Relaxed);
+                    }
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::License) {
             return match self.license.input(key, self.job.is_some()) {
                 license::Input::Handled => true,
@@ -625,10 +692,14 @@ impl Tools {
             Some(Kind::Windows) => self.windows.footer(),
             Some(Kind::RdpCert) => self.rdp_cert.footer(),
             Some(Kind::License) => self.license.footer(),
+            Some(Kind::DiskTest) => self.disk_test.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::DiskTest) {
+            return self.disk_test.rows(width, height, self.job.is_some());
+        }
         if self.page == Some(Kind::License) {
             return self.license.rows(width, height, self.job.is_some());
         }
@@ -744,6 +815,7 @@ impl Tools {
                 Some(Kind::Windows) => unreachable!("Windows rows rendered above"),
                 Some(Kind::RdpCert) => unreachable!("RDP certificate rows rendered above"),
                 Some(Kind::License) => unreachable!("License rows rendered above"),
+                Some(Kind::DiskTest) => unreachable!("Disk test rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
