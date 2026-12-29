@@ -11,6 +11,10 @@
 - Samba 查询最多运行 5 秒，标准输出最多 4 MiB、错误输出最多 64 KiB。查询在后台运行，不阻塞普通系统采集。
 - 空列表表示没有相应连接/记录；服务未启动或权限不足则显示错误，不把查询失败当作空列表。
 
+## Velopack VPK 安装工具
+
+系统中存在 `dotnet` 命令时显示入口；安装 VPK CLI 需要 .NET SDK 和可访问的 NuGet 官方源。页面显示命令与当前 PATH 中的 `vpk` 检测结果。按 `s` 预览，再按 `y` 执行；工具先读取当前用户的 .NET 全局工具列表，已有 `vpk` 时直接报告，否则运行 `dotnet tool install --global vpk --source https://api.nuget.org/v3/index.json`。`Enter`、`n` 或 `Esc` 取消。工具在后台安装到当前用户的 .NET 全局工具目录，不自动安装 .NET SDK，也不提权。安装命令最长等待 10 分钟；失败时显示实际输出。成功后重新打开终端并运行 `vpk --version` 验证。
+
 ## Node.js / Python / Rust 安装工具
 
 三个独立入口仅在本机已有受支持包管理器时显示。Windows 使用 Chocolatey；Linux 优先使用 APT，其次 DNF、pacman、APK、Zypper；macOS 使用 Homebrew。工具不安装包管理器、不自动提权、不自行下载并执行安装脚本。每个页面展示包管理器、包名、当前 PATH 检测结果和将运行的命令。按 `s` 预览，再按 `y` 执行；`Enter`、`n`、`Esc` 默认取消。打开页面或普通监控刷新都不会安装软件。

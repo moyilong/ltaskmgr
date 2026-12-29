@@ -8,6 +8,7 @@ mod rdp_cert;
 mod runtime_install;
 mod smb;
 mod storage;
+mod vpk;
 mod windows_tools;
 mod wol;
 
@@ -43,6 +44,7 @@ enum Kind {
     InstallNode,
     InstallPython,
     InstallRust,
+    Vpk,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -77,6 +79,7 @@ enum ResultData {
     Dmesg(dmesg::Snapshot),
     LanguageInit(String),
     Install(runtime_install::Language, String),
+    Vpk(String),
 }
 struct Job {
     kind: Kind,
@@ -132,6 +135,8 @@ pub struct Tools {
     language_init: language_init::Form,
     install_backend: Option<runtime_install::Backend>,
     install_forms: [runtime_install::Form; 3],
+    vpk_path: Option<std::path::PathBuf>,
+    vpk: vpk::Form,
 }
 
 impl Tools {
@@ -196,6 +201,14 @@ impl Tools {
                     description: "使用本机包管理器安装运行环境（需确认）",
                 });
             }
+        }
+        tools.vpk_path = vpk::detect();
+        if tools.vpk_path.is_some() {
+            tools.entries.push(Entry {
+                kind: Kind::Vpk,
+                title: "Velopack VPK 安装工具",
+                description: "通过 .NET 全局工具安装 VPK",
+            });
         }
         tools
     }
@@ -281,6 +294,8 @@ impl Tools {
                 runtime_install::Form::new(runtime_install::Language::Python),
                 runtime_install::Form::new(runtime_install::Language::Rust),
             ],
+            vpk_path: None,
+            vpk: vpk::Form::new(),
         }
     }
 
@@ -334,6 +349,7 @@ impl Tools {
                 Kind::InstallNode | Kind::InstallPython | Kind::InstallRust => {
                     Err("请选择安装操作".into())
                 }
+                Kind::Vpk => Err("请选择 VPK 安装操作".into()),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -497,6 +513,27 @@ impl Tools {
         });
     }
 
+    fn run_vpk(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(path) = self.vpk_path.clone() else {
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let _ = sender.send(vpk::run(&path, &cancelled).map(ResultData::Vpk));
+        });
+        self.job = Some(Job {
+            kind: Kind::Vpk,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
     fn send_wol(&mut self, request: wol::Request) {
         if self.job.is_some() {
             return;
@@ -549,6 +586,7 @@ impl Tools {
                     Ok(ResultData::Install(language, outcome)) => {
                         self.install_forms[language.index()].finish(Ok(outcome))
                     }
+                    Ok(ResultData::Vpk(outcome)) => self.vpk.finish(Ok(outcome)),
                     Ok(ResultData::RdpCert(mode, outcome)) => {
                         self.rdp_cert.finish(mode, Ok(outcome))
                     }
@@ -571,6 +609,8 @@ impl Tools {
                             self.language_init.finish(Err(error));
                         } else if let Some(language) = kind.install_language() {
                             self.install_forms[language.index()].finish(Err(error));
+                        } else if kind == Kind::Vpk {
+                            self.vpk.finish(Err(error));
                         } else if kind == Kind::RdpCert {
                             self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
@@ -613,6 +653,21 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::Vpk) {
+            return match self.vpk.input(key, self.job.is_some()) {
+                vpk::Input::Handled => true,
+                vpk::Input::Unhandled => false,
+                vpk::Input::Back => {
+                    self.page = None;
+                    self.scroll = 0;
+                    true
+                }
+                vpk::Input::Run => {
+                    self.run_vpk();
+                    true
+                }
+            };
+        }
         if let Some(language) = self.page.and_then(Kind::install_language) {
             return match self.install_forms[language.index()].input(key, self.job.is_some()) {
                 runtime_install::Input::Handled => true,
@@ -893,10 +948,16 @@ impl Tools {
             Some(Kind::InstallNode) => self.install_forms[0].footer(),
             Some(Kind::InstallPython) => self.install_forms[1].footer(),
             Some(Kind::InstallRust) => self.install_forms[2].footer(),
+            Some(Kind::Vpk) => self.vpk.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::Vpk)
+            && let Some(path) = &self.vpk_path
+        {
+            return self.vpk.rows(width, height, self.job.is_some(), path);
+        }
         if let Some(language) = self.page.and_then(Kind::install_language)
             && let Some(backend) = &self.install_backend
         {
@@ -1042,6 +1103,7 @@ impl Tools {
                 Some(Kind::InstallNode | Kind::InstallPython | Kind::InstallRust) => {
                     unreachable!("Install rows rendered above")
                 }
+                Some(Kind::Vpk) => unreachable!("VPK rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
