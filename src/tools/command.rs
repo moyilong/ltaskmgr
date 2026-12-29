@@ -102,6 +102,20 @@ pub fn command_with_timeout(
             if data.len() as u64 > limit {
                 return Err("外部工具 输出超出大小限制".into());
             }
+            #[cfg(windows)]
+            if data.len() >= 4
+                && data.len() % 2 == 0
+                && (data.starts_with(&[0xff, 0xfe])
+                    || data.chunks(2).take(32).filter(|pair| pair[1] == 0).count() >= 2)
+            {
+                let units: Vec<u16> = data
+                    .chunks(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect();
+                return Ok(String::from_utf16_lossy(&units)
+                    .trim_start_matches('\u{feff}')
+                    .to_owned());
+            }
             Ok(String::from_utf8_lossy(&data).into_owned())
         })
     };

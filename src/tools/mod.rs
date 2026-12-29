@@ -1,4 +1,5 @@
 mod command;
+mod license;
 mod ntp;
 mod rdp_cert;
 mod smb;
@@ -31,6 +32,7 @@ enum Kind {
     Mdadm,
     Windows,
     RdpCert,
+    License,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -49,6 +51,7 @@ enum ResultData {
     Wol(String),
     Windows(windows_tools::Outcome),
     RdpCert(rdp_cert::Mode, rdp_cert::Outcome),
+    License(String),
 }
 struct Job {
     kind: Kind,
@@ -95,6 +98,7 @@ pub struct Tools {
     wol: wol::Form,
     windows: windows_tools::Form,
     rdp_cert: rdp_cert::Form,
+    license: license::Form,
 }
 
 impl Tools {
@@ -117,6 +121,13 @@ impl Tools {
                 kind: Kind::RdpCert,
                 title: "远程桌面证书",
                 description: "为 Windows RDP 设置 PFX 或 PEM 证书",
+            });
+        }
+        if license::available() {
+            tools.entries.push(Entry {
+                kind: Kind::License,
+                title: "Windows 许可与激活",
+                description: "设置 KMS 主机、产品密钥、激活及查看许可计数",
             });
         }
         tools
@@ -190,6 +201,7 @@ impl Tools {
             wol: wol::Form::new(),
             windows: windows_tools::Form::new(),
             rdp_cert: rdp_cert::Form::new(),
+            license: license::Form::new(),
         }
     }
 
@@ -232,6 +244,7 @@ impl Tools {
                     .map(ResultData::Storage),
                 Kind::Wol => Err("WOL 需要手动发送".into()),
                 Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
+                Kind::License => Err("请选择许可查询或操作".into()),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -295,6 +308,24 @@ impl Tools {
         });
     }
 
+    fn run_license(&mut self, action: license::Action, value: String) {
+        if self.job.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let _ = sender.send(license::run(action, &value, &cancelled).map(ResultData::License));
+        });
+        self.job = Some(Job {
+            kind: Kind::License,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
     fn send_wol(&mut self, request: wol::Request) {
         if self.job.is_some() {
             return;
@@ -340,6 +371,7 @@ impl Tools {
                     Ok(ResultData::Ntp(sample)) => self.sample = Some(sample),
                     Ok(ResultData::Wol(message)) => self.wol.finish(Ok(message)),
                     Ok(ResultData::Windows(outcome)) => self.windows.finish(Ok(outcome)),
+                    Ok(ResultData::License(outcome)) => self.license.finish(Ok(outcome)),
                     Ok(ResultData::RdpCert(mode, outcome)) => {
                         self.rdp_cert.finish(mode, Ok(outcome))
                     }
@@ -352,6 +384,8 @@ impl Tools {
                     Err(error) => {
                         if kind == Kind::Windows {
                             self.windows.finish(Err(error));
+                        } else if kind == Kind::License {
+                            self.license.finish(Err(error));
                         } else if kind == Kind::RdpCert {
                             self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
@@ -388,6 +422,21 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::License) {
+            return match self.license.input(key, self.job.is_some()) {
+                license::Input::Handled => true,
+                license::Input::Unhandled => false,
+                license::Input::Back => {
+                    self.page = None;
+                    self.scroll = 0;
+                    true
+                }
+                license::Input::Run(action, value) => {
+                    self.run_license(action, value);
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::RdpCert) {
             return match self.rdp_cert.input(key, self.job.is_some()) {
                 rdp_cert::Input::Handled => true,
@@ -575,10 +624,14 @@ impl Tools {
             Some(Kind::Wol) => self.wol.footer(),
             Some(Kind::Windows) => self.windows.footer(),
             Some(Kind::RdpCert) => self.rdp_cert.footer(),
+            Some(Kind::License) => self.license.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::License) {
+            return self.license.rows(width, height, self.job.is_some());
+        }
         if self.page == Some(Kind::Windows) {
             return self.windows.rows(width, height, self.job.is_some());
         }
@@ -690,6 +743,7 @@ impl Tools {
                 Some(Kind::Wol) => rows.extend(self.wol.rows(width)),
                 Some(Kind::Windows) => unreachable!("Windows rows rendered above"),
                 Some(Kind::RdpCert) => unreachable!("RDP certificate rows rendered above"),
+                Some(Kind::License) => unreachable!("License rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
