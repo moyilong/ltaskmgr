@@ -64,6 +64,7 @@ pub enum Style {
     Header,
     Selected,
     Warning,
+    Time { start: usize, len: usize },
     Process { color: ProcessColor, selected: bool },
 }
 impl Style {
@@ -76,6 +77,7 @@ impl Style {
             Self::Header => "\x1b[1;96m",
             Self::Selected => "\x1b[30;106m",
             Self::Warning => "\x1b[0;93m",
+            Self::Time { .. } => "\x1b[0;37m",
             Self::Process { color, selected } => color.ansi(selected),
         }
     }
@@ -106,6 +108,29 @@ pub fn fit(text: &str, width: usize) -> String {
     }
     output.extend(std::iter::repeat_n(' ', width - used));
     output
+}
+
+fn styled_text(row: &Line, width: usize) -> String {
+    let fitted = fit(&row.text, width);
+    if let Style::Time { start, len } = row.style {
+        let mut output = String::from(Style::Normal.ansi());
+        let end = start.saturating_add(len);
+        for (index, character) in fitted.chars().enumerate() {
+            if index == start {
+                output.push_str(Style::Warning.ansi());
+            }
+            if index == end {
+                output.push_str(Style::Normal.ansi());
+            }
+            output.push(character);
+        }
+        if end >= fitted.chars().count() {
+            output.push_str(Style::Normal.ansi());
+        }
+        output
+    } else {
+        format!("{}{}", row.style.ansi(), fitted)
+    }
 }
 
 fn smart_field(label: &str, value: &str, label_width: usize, width: usize) -> String {
@@ -195,11 +220,16 @@ fn panel(title: &str, content: &[Line], width: usize) -> Vec<Line> {
         format!("╭{}{}╮", caption, "─".repeat(width - 2 - caption.width())),
         Style::Header,
     )];
-    result.extend(
-        content
-            .iter()
-            .map(|row| line(format!("│ {} │", fit(&row.text, width - 4)), row.style)),
-    );
+    result.extend(content.iter().map(|row| {
+        let style = match row.style {
+            Style::Time { start, len } => Style::Time {
+                start: start + 2,
+                len,
+            },
+            other => other,
+        };
+        line(format!("│ {} │", fit(&row.text, width - 4)), style)
+    }));
     result.push(line(format!("╰{}╯", "─".repeat(width - 2)), Style::Header));
     result
 }
@@ -2065,7 +2095,7 @@ pub fn paint(
     for (index, old) in previous.iter_mut().enumerate() {
         let content = rows
             .get(index)
-            .map(|row| format!("{}{}", row.style.ansi(), fit(&row.text, width)))
+            .map(|row| styled_text(row, width))
             .unwrap_or_else(|| fit("", width));
         if *old != content {
             frame.push_str(&format!("\x1b[{};1H\x1b[0m\x1b[2K{}", index + 1, content));
@@ -2089,6 +2119,14 @@ mod tests {
         assert_eq!(fit("中文abc", 5), "中文a");
         assert_eq!(fit("中", 1), " ");
         assert!(!fit("bad\x1b[31m\r\n", 20).contains('\x1b'));
+    }
+
+    #[test]
+    fn dmesg_time_is_yellow_and_message_remains_normal() {
+        let content = [line("[12.3] message", Style::Time { start: 0, len: 6 })];
+        let row = &panel("日志", &content, 30)[1];
+        let rendered = styled_text(row, 30);
+        assert!(rendered.contains("\x1b[0;93m[12.3]\x1b[0;37m message"));
     }
 
     #[test]

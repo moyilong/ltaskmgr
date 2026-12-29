@@ -97,6 +97,23 @@ fn overlap(old: &[String], new: &[String]) -> usize {
     k
 }
 
+fn time_prefix_len(entry: &str) -> usize {
+    if let Some(rest) = entry.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+        && rest[..end].chars().any(|c| c.is_ascii_digit())
+    {
+        return end + 2;
+    }
+    if entry.len() >= 19
+        && entry.as_bytes().get(4) == Some(&b'-')
+        && entry.as_bytes().get(7) == Some(&b'-')
+        && entry.as_bytes().get(10) == Some(&b'T')
+    {
+        return entry.split_whitespace().next().map_or(0, str::len);
+    }
+    0
+}
+
 pub enum Input {
     Handled,
     Unhandled,
@@ -197,7 +214,14 @@ impl Form {
                         "滚动查看"
                     }
                 ),
-                Style::Muted,
+                if self.observed.is_empty() {
+                    Style::Muted
+                } else {
+                    Style::Time {
+                        start: "读取时间：".chars().count(),
+                        len: self.observed.chars().count(),
+                    }
+                },
             ),
         ];
         let mut body = Vec::new();
@@ -215,7 +239,17 @@ impl Form {
             ));
         }
         for entry in &self.lines {
+            let first = body.len();
             wrapped_rows(entry, width, Style::Normal, &mut body);
+            let mut remaining = time_prefix_len(entry);
+            for row in &mut body[first..] {
+                if remaining == 0 {
+                    break;
+                }
+                let len = remaining.min(row.text.chars().count());
+                row.style = Style::Time { start: 0, len };
+                remaining -= len;
+            }
         }
         let viewport = height.saturating_sub(header.len());
         if self.follow {
@@ -231,6 +265,15 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recognizes_only_timestamp_prefixes() {
+        assert_eq!(time_prefix_len("[  12.345] kernel message"), 10);
+        assert_eq!(
+            time_prefix_len("2026-12-29T12:34:56,123456+08:00 kernel message"),
+            32
+        );
+        assert_eq!(time_prefix_len("kernel message"), 0);
+    }
     #[test]
     fn overlap_handles_append_wrap_and_repeated_lines() {
         let old = ["a", "b", "a", "b"].map(str::to_owned);
