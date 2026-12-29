@@ -1,5 +1,6 @@
 mod command;
 mod ntp;
+mod rdp_cert;
 mod smb;
 mod storage;
 mod windows_tools;
@@ -29,6 +30,7 @@ enum Kind {
     Btrfs,
     Mdadm,
     Windows,
+    RdpCert,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -46,6 +48,7 @@ enum ResultData {
     Storage(storage::Report),
     Wol(String),
     Windows(windows_tools::Outcome),
+    RdpCert(rdp_cert::Mode, rdp_cert::Outcome),
 }
 struct Job {
     kind: Kind,
@@ -91,6 +94,7 @@ pub struct Tools {
     started: Option<(Kind, Instant)>,
     wol: wol::Form,
     windows: windows_tools::Form,
+    rdp_cert: rdp_cert::Form,
 }
 
 impl Tools {
@@ -106,6 +110,13 @@ impl Tools {
                 kind: Kind::Windows,
                 title: "Windows 系统工具",
                 description: "WSL2、远程桌面与可选应用卸载（逐项确认）",
+            });
+        }
+        if rdp_cert::available() {
+            tools.entries.push(Entry {
+                kind: Kind::RdpCert,
+                title: "远程桌面证书",
+                description: "为 Windows RDP 设置 PFX 或 PEM 证书",
             });
         }
         tools
@@ -178,6 +189,7 @@ impl Tools {
             started: None,
             wol: wol::Form::new(),
             windows: windows_tools::Form::new(),
+            rdp_cert: rdp_cert::Form::new(),
         }
     }
 
@@ -220,6 +232,18 @@ impl Tools {
                     .map(ResultData::Storage),
                 Kind::Wol => Err("WOL 需要手动发送".into()),
                 Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
+                Kind::RdpCert => rdp_cert::run(
+                    &rdp_cert::Request {
+                        mode: rdp_cert::Mode::Query,
+                        format: "pfx",
+                        path: String::new(),
+                        key: String::new(),
+                        password: String::new(),
+                        expected_thumbprint: String::new(),
+                    },
+                    &cancelled,
+                )
+                .map(|outcome| ResultData::RdpCert(rdp_cert::Mode::Query, outcome)),
             };
             let _ = sender.send(result);
         });
@@ -244,6 +268,27 @@ impl Tools {
         });
         self.job = Some(Job {
             kind: Kind::Windows,
+            receiver,
+            stop,
+            thread: Some(worker),
+        });
+    }
+
+    fn run_rdp_cert(&mut self, request: rdp_cert::Request) {
+        if self.job.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let mode = request.mode;
+        let worker = thread::spawn(move || {
+            let result = rdp_cert::run(&request, &cancelled)
+                .map(|outcome| ResultData::RdpCert(mode, outcome));
+            let _ = sender.send(result);
+        });
+        self.job = Some(Job {
+            kind: Kind::RdpCert,
             receiver,
             stop,
             thread: Some(worker),
@@ -295,6 +340,9 @@ impl Tools {
                     Ok(ResultData::Ntp(sample)) => self.sample = Some(sample),
                     Ok(ResultData::Wol(message)) => self.wol.finish(Ok(message)),
                     Ok(ResultData::Windows(outcome)) => self.windows.finish(Ok(outcome)),
+                    Ok(ResultData::RdpCert(mode, outcome)) => {
+                        self.rdp_cert.finish(mode, Ok(outcome))
+                    }
                     Ok(ResultData::Storage(report)) => match kind {
                         Kind::Zfs => self.zfs_report = Some(report),
                         Kind::Btrfs => self.btrfs_report = Some(report),
@@ -304,6 +352,8 @@ impl Tools {
                     Err(error) => {
                         if kind == Kind::Windows {
                             self.windows.finish(Err(error));
+                        } else if kind == Kind::RdpCert {
+                            self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
                             self.wol.finish(Err(error));
                         } else if self.page == Some(kind) {
@@ -338,6 +388,21 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::RdpCert) {
+            return match self.rdp_cert.input(key, self.job.is_some()) {
+                rdp_cert::Input::Handled => true,
+                rdp_cert::Input::Unhandled => false,
+                rdp_cert::Input::Back => {
+                    self.page = None;
+                    self.scroll = 0;
+                    true
+                }
+                rdp_cert::Input::Run(request) => {
+                    self.run_rdp_cert(request);
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::Windows) {
             return match self.windows.input(key, self.job.is_some()) {
                 windows_tools::Input::Handled => true,
@@ -484,7 +549,7 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind.auto_refresh() || matches!(kind, Kind::Windows) {
+                    if kind.auto_refresh() || matches!(kind, Kind::Windows | Kind::RdpCert) {
                         self.refresh(kind);
                     }
                 }
@@ -509,12 +574,24 @@ impl Tools {
             Some(Kind::Ntp) => "e编辑服务器 Enter/r查询 s设置时间 Esc返回工具 | q退出",
             Some(Kind::Wol) => self.wol.footer(),
             Some(Kind::Windows) => self.windows.footer(),
+            Some(Kind::RdpCert) => self.rdp_cert.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
         if self.page == Some(Kind::Windows) {
             return self.windows.rows(width, height, self.job.is_some());
+        }
+        if self.page == Some(Kind::RdpCert) {
+            let mut rows = self.rdp_cert.rows(width, height);
+            if self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.kind == Kind::RdpCert)
+            {
+                rows.push(line("正在处理证书…", Style::Accent));
+            }
+            return rows.into_iter().take(height).collect();
         }
         let mut rows = Vec::new();
         if self.confirming {
@@ -612,6 +689,7 @@ impl Tools {
                 }
                 Some(Kind::Wol) => rows.extend(self.wol.rows(width)),
                 Some(Kind::Windows) => unreachable!("Windows rows rendered above"),
+                Some(Kind::RdpCert) => unreachable!("RDP certificate rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(

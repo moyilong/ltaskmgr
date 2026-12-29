@@ -141,6 +141,7 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 | WOL | `↑↓` / `Enter` / `e` | 选择 / 编辑 MAC、目标 IPv4、端口或本机 IPv4 |
 | Windows 系统工具 | `↑↓` / `Enter` / `y` | 选择操作 / 预览 / 确认执行 WSL2、远程桌面或单项/批量应用卸载 |
 | Windows 系统工具 | `r` / `d` / `Esc` | 刷新状态 / 完整详情与输出 / 返回；确认页 Enter 取消 |
+| 远程桌面证书（Windows） | `Enter` / `p` / `s` / `y` | 编辑 PFX 或 PEM 路径和密码 / 预览 / 确认设置 |
 | WOL | `s` / `Esc` | 发送一次唤醒包 / 返回工具列表 |
 
 搜索和确认时，普通字母按当前输入模式处理；`Ctrl+C` 始终退出。进程选择按 PID + 启动时间保持，避免排序刷新时误操作邻近行。
@@ -212,7 +213,7 @@ src/json.rs       CLI / C ABI 共用的 JSON schema
 src/ffi.rs        C ABI 句柄、JSON 输出与内存释放
 src/terminal.rs   Windows Console / Unix termios 与终端恢复
 src/ui.rs         八个 Tab、键盘操作、图表和布局
-src/tools/        内部可选工具注册、异步查询、SMB、NTP、WOL、ZFS、Btrfs 与 MD RAID
+src/tools/        内部可选工具注册、异步查询、SMB、NTP、WOL、RDP 证书、ZFS、Btrfs 与 MD RAID
 src/buses/        原生总线设备树与 PCIe 链路属性
 src/collector.rs  跨平台采集线程与进程操作
 src/hardware.rs   Linux hwmon

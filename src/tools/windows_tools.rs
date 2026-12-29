@@ -299,7 +299,7 @@ fn ps_quote(value: &str) -> String {
 }
 
 #[cfg(windows)]
-fn encoded_powershell(script: &str) -> String {
+pub(super) fn encoded_powershell(script: &str) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
