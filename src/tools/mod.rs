@@ -164,7 +164,7 @@ impl Tools {
         if tools.language_backends.any() {
             tools.entries.push(Entry {
                 kind: Kind::LanguageInit,
-                title: "语言项目快速初始化",
+                title: "空项目初始化工具",
                 description: "创建 Node.js、Python 或 Rust 项目",
             });
         }

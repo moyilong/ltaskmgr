@@ -321,7 +321,7 @@ impl Form {
         busy: bool,
         backends: &Backends,
     ) -> Vec<Line> {
-        let mut rows = vec![line("语言项目快速初始化", Style::Header)];
+        let mut rows = vec![line("空项目初始化工具", Style::Header)];
         for lang in [Language::Node, Language::Python, Language::Rust] {
             if backends.available(lang) {
                 rows.push(line(
