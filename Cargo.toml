@@ -7,6 +7,9 @@ description = "Cross-platform terminal task and resource manager"
 license = "MIT"
 repository = "https://github.com/moyilong/ltaskmgr"
 
+[workspace]
+members = ["updater"]
+
 [lib]
 name = "ltaskmgr_monitor"
 crate-type = ["rlib", "cdylib"]
@@ -15,6 +18,7 @@ crate-type = ["rlib", "cdylib"]
 sysinfo = "=0.40.5"
 unicode-width = "0.2"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+ltaskmgr-updater = { path = "updater" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

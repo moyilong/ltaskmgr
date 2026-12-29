@@ -35,11 +35,16 @@ name = "ltaskmgr"
 version = "0.4.5"
 dependencies = [
  "libc",
+ "ltaskmgr-updater",
  "serde_json",
  "sysinfo",
  "unicode-width",
  "windows-sys",
 ]
+
+[[package]]
+name = "ltaskmgr-updater"
+version = "0.1.0"
 
 [[package]]
 name = "memchr"

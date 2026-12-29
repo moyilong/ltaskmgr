@@ -1,0 +1,11 @@
+[package]
+name = "ltaskmgr-updater"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "S3 release and HTTP installer for portable command line packages"
+license = "MIT"
+
+[lib]
+name = "ltaskmgr_updater"
+
