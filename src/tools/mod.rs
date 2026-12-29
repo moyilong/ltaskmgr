@@ -1,5 +1,6 @@
 mod command;
 mod disk_test;
+mod dmesg;
 mod license;
 mod ntp;
 mod rdp_cert;
@@ -35,10 +36,14 @@ enum Kind {
     RdpCert,
     License,
     DiskTest,
+    Dmesg,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
-        matches!(self, Self::Smb | Self::Zfs | Self::Btrfs | Self::Mdadm)
+        matches!(
+            self,
+            Self::Smb | Self::Zfs | Self::Btrfs | Self::Mdadm | Self::Dmesg
+        )
     }
 }
 struct Entry {
@@ -55,6 +60,7 @@ enum ResultData {
     RdpCert(rdp_cert::Mode, rdp_cert::Outcome),
     License(String),
     DiskTest(String),
+    Dmesg(dmesg::Snapshot),
 }
 struct Job {
     kind: Kind,
@@ -71,6 +77,7 @@ impl Drop for Job {
             if worker.is_finished()
                 || (cfg!(unix) && self.kind == Kind::Smb)
                 || matches!(self.kind, Kind::Zfs | Kind::Btrfs | Kind::Mdadm)
+                || self.kind == Kind::Dmesg
             {
                 let _ = worker.join();
             }
@@ -103,6 +110,8 @@ pub struct Tools {
     rdp_cert: rdp_cert::Form,
     license: license::Form,
     disk_test: disk_test::Form,
+    dmesg_path: Option<std::path::PathBuf>,
+    dmesg: dmesg::Form,
 }
 
 impl Tools {
@@ -139,6 +148,14 @@ impl Tools {
             title: "磁盘循环写入测试",
             description: "指定目录循环写入与验证、验证已有数据、保存速度 CSV",
         });
+        tools.dmesg_path = dmesg::detect();
+        if tools.dmesg_path.is_some() {
+            tools.entries.push(Entry {
+                kind: Kind::Dmesg,
+                title: "Kernel dmesg",
+                description: "实时查看内核日志、滚动浏览",
+            });
+        }
         tools
     }
 
@@ -212,6 +229,8 @@ impl Tools {
             rdp_cert: rdp_cert::Form::new(),
             license: license::Form::new(),
             disk_test: disk_test::Form::new(),
+            dmesg_path: None,
+            dmesg: dmesg::Form::new(),
         }
     }
 
@@ -235,6 +254,7 @@ impl Tools {
             _ => None,
         };
         let server = self.server.clone();
+        let dmesg_path = self.dmesg_path.clone();
         if kind != Kind::Ntp {
             self.started = Some((kind, Instant::now()));
         } else {
@@ -256,6 +276,10 @@ impl Tools {
                 Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
                 Kind::License => Err("请选择许可查询或操作".into()),
                 Kind::DiskTest => Err("请选择磁盘测试操作".into()),
+                Kind::Dmesg => dmesg_path
+                    .ok_or("找不到 dmesg 命令".to_string())
+                    .and_then(|path| dmesg::read(&path, &cancelled))
+                    .map(ResultData::Dmesg),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -416,6 +440,7 @@ impl Tools {
                     Ok(ResultData::Windows(outcome)) => self.windows.finish(Ok(outcome)),
                     Ok(ResultData::License(outcome)) => self.license.finish(Ok(outcome)),
                     Ok(ResultData::DiskTest(outcome)) => self.disk_test.finish(Ok(outcome)),
+                    Ok(ResultData::Dmesg(snapshot)) => self.dmesg.finish(Ok(snapshot)),
                     Ok(ResultData::RdpCert(mode, outcome)) => {
                         self.rdp_cert.finish(mode, Ok(outcome))
                     }
@@ -432,6 +457,8 @@ impl Tools {
                             self.license.finish(Err(error));
                         } else if kind == Kind::DiskTest {
                             self.disk_test.finish(Err(error));
+                        } else if kind == Kind::Dmesg {
+                            self.dmesg.finish(Err(error));
                         } else if kind == Kind::RdpCert {
                             self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
@@ -459,7 +486,13 @@ impl Tools {
             && self.page.is_some_and(Kind::auto_refresh)
             && self.job.is_none()
             && self.started.is_none_or(|(kind, at)| {
-                self.page != Some(kind) || at.elapsed() >= Duration::from_secs(5)
+                self.page != Some(kind)
+                    || at.elapsed()
+                        >= if kind == Kind::Dmesg {
+                            Duration::from_secs(1)
+                        } else {
+                            Duration::from_secs(5)
+                        }
             })
         {
             self.refresh(self.page.unwrap());
@@ -468,6 +501,23 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::Dmesg) {
+            return match self.dmesg.input(key, height) {
+                dmesg::Input::Handled => true,
+                dmesg::Input::Unhandled => false,
+                dmesg::Input::Back => {
+                    if self.job.as_ref().is_some_and(|job| job.kind == Kind::Dmesg) {
+                        self.job = None;
+                    }
+                    self.page = None;
+                    true
+                }
+                dmesg::Input::Refresh => {
+                    self.refresh(Kind::Dmesg);
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::DiskTest) {
             return match self.disk_test.input(key, self.job.is_some()) {
                 disk_test::Input::Handled => true,
@@ -693,10 +743,14 @@ impl Tools {
             Some(Kind::RdpCert) => self.rdp_cert.footer(),
             Some(Kind::License) => self.license.footer(),
             Some(Kind::DiskTest) => self.disk_test.footer(),
+            Some(Kind::Dmesg) => self.dmesg.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::Dmesg) {
+            return self.dmesg.rows(width, height, self.job.is_some());
+        }
         if self.page == Some(Kind::DiskTest) {
             return self.disk_test.rows(width, height, self.job.is_some());
         }
@@ -816,6 +870,7 @@ impl Tools {
                 Some(Kind::RdpCert) => unreachable!("RDP certificate rows rendered above"),
                 Some(Kind::License) => unreachable!("License rows rendered above"),
                 Some(Kind::DiskTest) => unreachable!("Disk test rows rendered above"),
+                Some(Kind::Dmesg) => unreachable!("Dmesg rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
