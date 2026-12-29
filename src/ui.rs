@@ -304,6 +304,8 @@ pub struct App {
     pub bus_scroll: usize,
     tools: crate::tools::Tools,
     bus_selected: Option<String>,
+    bus_filter: BusFilter,
+    bus_filter_selections: [Option<String>; 3],
     bus_collapsed: HashSet<String>,
     bus_query: String,
     bus_searching: bool,
@@ -322,12 +324,36 @@ struct BusTree {
     nodes: Vec<(String, usize)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BusFilter {
+    All,
+    Pci,
+    Usb,
+}
+impl BusFilter {
+    fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Pci => 1,
+            Self::Usb => 2,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Pci => "PCI/PCIe",
+            Self::Usb => "USB",
+        }
+    }
+}
+
 fn bus_tree(
     state: &ltaskmgr_monitor::buses::State,
     width: usize,
     collapsed: &HashSet<String>,
     query: &str,
     selected: Option<&str>,
+    filter: BusFilter,
 ) -> BusTree {
     use std::collections::{HashMap, HashSet};
     fn append(rows: &mut Vec<Line>, prefix: &str, text: &str, width: usize, style: Style) {
@@ -368,10 +394,37 @@ fn bus_tree(
         .enumerate()
         .map(|(i, d)| (d.id.as_str(), i))
         .collect();
+    let families: Vec<_> = (0..state.devices.len())
+        .map(|start| {
+            let mut current = Some(start);
+            let mut seen = HashSet::new();
+            while let Some(i) = current {
+                if !seen.insert(i) {
+                    break;
+                }
+                let device = &state.devices[i];
+                let bus = device.bus.to_ascii_uppercase();
+                if bus == "PCI" || bus == "PCIE" {
+                    return BusFilter::Pci;
+                }
+                if bus.starts_with("USB") {
+                    return BusFilter::Usb;
+                }
+                current = device
+                    .parent_id
+                    .as_deref()
+                    .and_then(|id| indexes.get(id).copied());
+            }
+            BusFilter::All
+        })
+        .collect();
     let query = query.trim().to_lowercase();
     let mut allowed = HashSet::new();
     let mut matches = 0;
     for (i, device) in state.devices.iter().enumerate() {
+        if filter != BusFilter::All && families[i] != filter {
+            continue;
+        }
         let haystack = format!(
             "{} {} {} {} {} {} {} {} {}",
             device.name,
@@ -402,7 +455,8 @@ fn bus_tree(
                 ancestor = state.devices[index]
                     .parent_id
                     .as_deref()
-                    .and_then(|id| indexes.get(id).copied());
+                    .and_then(|id| indexes.get(id).copied())
+                    .filter(|parent| filter == BusFilter::All || families[*parent] == filter);
             }
         }
     }
@@ -418,6 +472,13 @@ fn bus_tree(
             };
         }
     }
+    if filter != BusFilter::All && matches == 0 && query.is_empty() {
+        rows.push(line(format!("暂无 {} 设备", filter.label()), Style::Muted));
+        return BusTree {
+            rows,
+            nodes: visible_nodes,
+        };
+    }
     let mut children: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
     for (i, device) in state.devices.iter().enumerate() {
         if !allowed.contains(&i) {
@@ -427,7 +488,7 @@ fn bus_tree(
             .parent_id
             .as_deref()
             .and_then(|id| indexes.get(id).copied())
-            .filter(|p| *p != i);
+            .filter(|p| *p != i && allowed.contains(p));
         children.entry(parent).or_default().push(i);
     }
     for nodes in children.values_mut() {
@@ -565,6 +626,8 @@ impl App {
             bus_scroll: 0,
             tools: crate::tools::Tools::new(),
             bus_selected: None,
+            bus_filter: BusFilter::All,
+            bus_filter_selections: [None, None, None],
             bus_collapsed: HashSet::new(),
             bus_query: String::new(),
             bus_searching: false,
@@ -657,7 +720,21 @@ impl App {
             &self.bus_collapsed,
             &self.bus_query,
             self.bus_selected.as_deref(),
+            self.bus_filter,
         );
+        view.rows.insert(
+            0,
+            line(
+                format!(
+                    "总线类型：{}   [a 全部 / p PCI/PCIe / u USB]",
+                    self.bus_filter.label()
+                ),
+                Style::Header,
+            ),
+        );
+        for (_, row) in &mut view.nodes {
+            *row += 1;
+        }
         if self.bus_searching || !self.bus_query.is_empty() {
             view.rows.insert(
                 0,
@@ -714,6 +791,19 @@ impl App {
             .position(|(id, _)| Some(id) == self.bus_selected.as_ref())
             .unwrap_or(0);
         match key {
+            Key::Char('a' | 'p' | 'u') => {
+                let next = match key {
+                    Key::Char('p') => BusFilter::Pci,
+                    Key::Char('u') => BusFilter::Usb,
+                    _ => BusFilter::All,
+                };
+                self.bus_filter_selections[self.bus_filter.index()] = self.bus_selected.clone();
+                self.bus_filter = next;
+                self.bus_selected = self.bus_filter_selections[next.index()].clone();
+                self.bus_scroll = 0;
+                self.reconcile_bus_selection(width);
+                self.bus_focus_pending = true;
+            }
             Key::Char('/') => {
                 self.bus_searching = true;
                 self.bus_focus_pending = true;
@@ -1790,7 +1880,7 @@ impl App {
                     Style::Normal,
                 ),
                 line(
-                    "总线: c 全部折叠 / e 全部展开 / Esc 清除搜索",
+                    "总线: a 全部 / p PCI/PCIe / u USB；c 折叠 / e 展开 / Esc 清除搜索",
                     Style::Normal,
                 ),
                 line("CPU 按整机百分比计量；内存为驻留集。", Style::Muted),
@@ -1949,7 +2039,7 @@ impl App {
                     0 => "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出",
                     1 => "↑↓滚动 c/m/g跳转 Tab切换页面 | ?帮助 q退出",
                     4 => "↑↓滚动 d磁盘 h SMART R刷新SMART | ?帮助 q退出",
-                    6 => "↑↓选择 ←→折叠展开 Enter切换 /搜索 c收起 e展开 Esc清除",
+                    6 => "↑↓选择 ←→折叠展开 /搜索 a全部 p PCI/PCIe u USB c收起 e展开",
                     7 => self.tools.footer(),
                     _ => "↑↓滚动 PgUp/PgDn翻页 Home/End首尾 | ?帮助 q退出",
                 },
@@ -2026,7 +2116,7 @@ mod tests {
             ],
             error: None,
         };
-        let rows = bus_tree(&state, 56, &HashSet::new(), "", None).rows;
+        let rows = bus_tree(&state, 56, &HashSet::new(), "", None, BusFilter::All).rows;
         let names: Vec<_> = rows.iter().filter(|r| r.text.contains("node-")).collect();
         assert_eq!(names.len(), 5);
         let root = names
@@ -2321,6 +2411,38 @@ mod tests {
         app.input(Key::Char('e'), 100, 30);
         assert_eq!(app.bus_view(100).nodes.len(), 4);
         assert!(app.bus_collapsed.is_empty());
+        let mut mixed = app.snapshot.clone().unwrap();
+        mixed.buses.devices.push(Device {
+            bus: "USB".into(),
+            ..node("usb", Some("root"))
+        });
+        mixed.buses.devices.push(Device {
+            bus: "HID".into(),
+            ..node("hid", Some("usb"))
+        });
+        app.update(mixed);
+        assert_eq!(app.bus_view(100).nodes.len(), 6);
+        app.input(Key::Char('p'), 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 4);
+        app.input(Key::End, 100, 30);
+        let pci_selection = app.bus_selected.clone();
+        app.input(Key::Char('u'), 100, 30);
+        assert_eq!(
+            app.bus_view(100)
+                .nodes
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["usb", "hid"]
+        );
+        app.input(Key::End, 100, 30);
+        assert_eq!(app.bus_selected.as_deref(), Some("hid"));
+        app.input(Key::Char('p'), 100, 30);
+        assert_eq!(app.bus_selected, pci_selection);
+        app.input(Key::Char('u'), 100, 30);
+        assert_eq!(app.bus_selected.as_deref(), Some("hid"));
+        app.input(Key::Char('a'), 100, 30);
+        assert_eq!(app.bus_view(100).nodes.len(), 6);
     }
 
     #[test]
