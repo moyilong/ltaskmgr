@@ -29,7 +29,9 @@ impl Language {
     fn installed(self) -> bool {
         match self {
             Self::Node => command::find("node").is_some(),
-            Self::Python => ["python3", "python", "py"].iter().any(|name| command::find(name).is_some()),
+            Self::Python => ["python3", "python", "py"]
+                .iter()
+                .any(|name| command::find(name).is_some()),
             Self::Rust => command::find("cargo").is_some(),
         }
     }
@@ -157,7 +159,15 @@ pub fn run(language: Language, backend: &Backend, stop: &AtomicBool) -> Result<S
     let args = backend.manager.args(language);
     let output =
         command::command_with_timeout(&backend.path, &args, stop, Duration::from_secs(1800))?;
-    let message = format!("{}\n{}", output.stdout.trim(), output.stderr.trim());
+    let text = format!("{}\n{}", output.stdout.trim(), output.stderr.trim());
+    let mut tail: Vec<char> = text.chars().rev().take(16_000).collect();
+    tail.reverse();
+    let message: String = tail.into_iter().collect();
+    let message = if message.len() < text.len() {
+        format!("（仅显示末尾输出）\n{message}")
+    } else {
+        message
+    };
     if !output.success {
         return Err(format!(
             "{} 安装失败（{}）：{}",
@@ -185,6 +195,7 @@ pub struct Form {
     confirming: bool,
     scroll: usize,
     message: String,
+    error: bool,
 }
 impl Form {
     pub fn new(language: Language) -> Self {
@@ -193,9 +204,11 @@ impl Form {
             confirming: false,
             scroll: 0,
             message: String::new(),
+            error: false,
         }
     }
     pub fn finish(&mut self, result: Result<String, String>) {
+        self.error = result.is_err();
         self.message = result.unwrap_or_else(|e| e);
     }
     pub fn input(&mut self, key: Key, busy: bool) -> Input {
@@ -208,6 +221,7 @@ impl Form {
                 Key::Enter | Key::Escape | Key::Char('n' | 'N') => {
                     self.confirming = false;
                     self.message = "已取消安装".into();
+                    self.error = false;
                 }
                 Key::Tab | Key::Quit | Key::Function(1..=8) | Key::Char('q' | '1'..='8') => {
                     self.confirming = false;
@@ -308,7 +322,16 @@ impl Form {
             rows.push(line("安装正在后台进行，请等待完成…", Style::Accent));
         }
         if !self.message.is_empty() {
-            wrapped_rows(&self.message, width, Style::Normal, &mut rows);
+            wrapped_rows(
+                &self.message,
+                width,
+                if self.error {
+                    Style::Warning
+                } else {
+                    Style::Normal
+                },
+                &mut rows,
+            );
         }
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));
         rows.into_iter().skip(self.scroll).take(height).collect()
