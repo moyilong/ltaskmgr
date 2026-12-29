@@ -11,6 +11,24 @@ const HELP: &str = "用法:
 pack 创建可执行文件归档和 SHA256SUMS.txt；publish 上传至 S3 并更新 latest。
 install/update 通过 HTTP 下载、校验并安装，自动将安装目录加入当前用户 PATH。";
 
+pub fn help(command: Option<&str>) -> &'static str {
+    match command {
+        Some("pack") => {
+            "用法: ltaskmgr pack --file FILE [--name NAME] [--target TARGET] [--date YYYYMMDD-HHMMSS] [--output DIR]\n将指定可执行文件打包，并在输出目录生成 SHA256SUMS.txt。日期默认使用当前 UTC 时间。"
+        }
+        Some("publish") => {
+            "用法: ltaskmgr publish --archive FILE --endpoint S3_URL --bucket BUCKET --date DATE [--prefix PREFIX]\n校验归档后上传到 S3 兼容存储；上传成功后更新 latest。使用 AWS CLI 的现有凭据。"
+        }
+        Some("install") => {
+            "用法: ltaskmgr install --base-url HTTP_URL [--name NAME] [--target TARGET] [--date DATE] [--install-dir DIR]\n通过 HTTP 下载指定日期批次；省略 --date 时使用 latest。校验后安装并将目录加入当前用户 PATH。"
+        }
+        Some("update") => {
+            "用法: ltaskmgr update --base-url HTTP_URL [--name NAME] [--target TARGET] [--install-dir DIR]\n从 latest 下载更新，校验后替换已安装的可执行文件。"
+        }
+        _ => HELP,
+    }
+}
+
 fn options(args: impl Iterator<Item = String>) -> Result<HashMap<String, String>, String> {
     let mut options = HashMap::new();
     let mut args = args;
@@ -41,11 +59,12 @@ fn default_target() -> Result<String, String> {
 }
 
 pub fn run(command: &str, args: impl Iterator<Item = String>) -> Result<(), String> {
-    if command == "package-help" {
-        println!("{HELP}");
+    let args: Vec<_> = args.collect();
+    if command == "package-help" || args == ["--help"] || args == ["-h"] {
+        println!("{}", help(Some(command)));
         return Ok(());
     }
-    let mut opts = options(args)?;
+    let mut opts = options(args.into_iter())?;
     let name = opts.remove("--name").unwrap_or_else(|| "ltaskmgr".into());
     match command {
         "pack" => {

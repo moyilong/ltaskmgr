@@ -9,6 +9,15 @@ fn help_and_invalid_args_do_not_enter_raw_mode() {
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("--snapshot"));
     assert!(String::from_utf8_lossy(&help.stdout).contains("--jsonl"));
+    for command in ["pack", "publish", "install", "update"] {
+        assert!(String::from_utf8_lossy(&help.stdout).contains(&format!("ltaskmgr {command}")));
+        let sub_help = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert!(sub_help.status.success(), "{command}");
+        assert!(String::from_utf8_lossy(&sub_help.stdout).contains(&format!("ltaskmgr {command}")));
+    }
     assert!(!help.stdout.contains(&0x1b));
     let bad = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))
         .args(["--interval", "0"])
