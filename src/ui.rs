@@ -1,6 +1,6 @@
 use crate::{
     collector::{Action, Command},
-    model::{History, Identity, Process, Snapshot, bytes, percent, speed},
+    model::{Disk, History, Identity, Process, Snapshot, bytes, percent, speed},
     terminal::Key,
 };
 use std::{
@@ -93,6 +93,50 @@ fn line(text: impl Into<String>, style: Style) -> Line {
         text: text.into(),
         style,
     }
+}
+
+fn nvme_parent_name(name: &str) -> Option<&str> {
+    let (parent, partition) = name.rsplit_once('p')?;
+    let rest = parent.strip_prefix("/dev/nvme")?;
+    let (controller, namespace) = rest.split_once('n')?;
+    if [controller, namespace, partition]
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        Some(parent)
+    } else {
+        None
+    }
+}
+
+fn disk_display_order(disks: &[Disk]) -> Vec<(usize, &'static str)> {
+    let mut order = Vec::with_capacity(disks.len());
+    for (index, disk) in disks.iter().enumerate() {
+        if nvme_parent_name(&disk.name)
+            .is_some_and(|parent| disks.iter().any(|candidate| candidate.name == parent))
+        {
+            continue;
+        }
+        order.push((index, ""));
+        let children: Vec<_> = disks
+            .iter()
+            .enumerate()
+            .filter_map(|(child_index, child)| {
+                (nvme_parent_name(&child.name) == Some(disk.name.as_str())).then_some(child_index)
+            })
+            .collect();
+        for (position, child_index) in children.iter().enumerate() {
+            order.push((
+                *child_index,
+                if position + 1 == children.len() {
+                    "  └─ "
+                } else {
+                    "  ├─ "
+                },
+            ));
+        }
+    }
+    order
 }
 
 pub fn fit(text: &str, width: usize) -> String {
@@ -1378,18 +1422,20 @@ impl App {
         if data.disks.is_empty() {
             rows.push(line("未发现可读取的磁盘设备", Style::Muted));
         }
-        for disk in &data.disks {
+        for (disk_index, branch) in disk_display_order(&data.disks) {
+            let disk = &data.disks[disk_index];
+            let detail_indent = if branch.is_empty() { "" } else { "    " };
             rows.push(line(
                 if disk.mount.is_empty() {
-                    disk.name.clone()
+                    format!("{branch}{}", disk.name)
                 } else {
-                    format!("{} → {}", disk.name, disk.mount)
+                    format!("{branch}{} → {}", disk.name, disk.mount)
                 },
                 Style::Purple,
             ));
             if let Some(capacity) = disk.capacity {
                 rows.push(line(
-                    format!("设备容量 {}", bytes(capacity as f64)),
+                    format!("{detail_indent}设备容量 {}", bytes(capacity as f64)),
                     Style::Normal,
                 ));
             }
@@ -1397,7 +1443,7 @@ impl App {
                 let used = percent(total.saturating_sub(free), total);
                 rows.push(line(
                     format!(
-                        "文件系统已用 {used:.1}% {}  可用 {} / {}",
+                        "{detail_indent}文件系统已用 {used:.1}% {}  可用 {} / {}",
                         bar(used, 24),
                         bytes(free as f64),
                         bytes(total as f64)
@@ -1405,11 +1451,14 @@ impl App {
                     Style::Normal,
                 ));
             } else if !disk.mount.is_empty() {
-                rows.push(line("文件系统容量 N/A", Style::Muted));
+                rows.push(line(
+                    format!("{detail_indent}文件系统容量 N/A"),
+                    Style::Muted,
+                ));
             }
             rows.push(line(
                 format!(
-                    "读 {}  写 {}   {}",
+                    "{detail_indent}读 {}  写 {}   {}",
                     speed(disk.read),
                     speed(disk.write),
                     disk.busy
@@ -1418,15 +1467,17 @@ impl App {
                 ),
                 Style::Muted,
             ));
-            let points = self
-                .history
-                .buckets(&format!("disk:{}", disk.id), data.at, width);
+            let points = self.history.buckets(
+                &format!("disk:{}", disk.id),
+                data.at,
+                width.saturating_sub(detail_indent.len()),
+            );
             let max = points.iter().flatten().copied().fold(1024.0, f64::max);
             for text in chart(&points, max, 3) {
-                rows.push(line(text, Style::Accent));
+                rows.push(line(format!("{detail_indent}{text}"), Style::Accent));
             }
             rows.push(line(
-                format!("读写合计 · 图纵轴 0–{}/s", bytes(max)),
+                format!("{detail_indent}读写合计 · 图纵轴 0–{}/s", bytes(max)),
                 Style::Muted,
             ));
         }
@@ -2116,6 +2167,32 @@ pub fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvme_partitions_follow_their_device() {
+        let names = [
+            "/dev/nvme0n1p2",
+            "/dev/sda",
+            "/dev/nvme0n1",
+            "/dev/nvme0n1p1",
+            "/dev/nvme1n1p1",
+        ];
+        let disks: Vec<_> = names
+            .iter()
+            .map(|name| Disk {
+                name: (*name).into(),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(
+            disk_display_order(&disks),
+            vec![(1, ""), (2, ""), (0, "  ├─ "), (3, "  └─ "), (4, "")]
+        );
+        assert_eq!(nvme_parent_name("/dev/nvme0n1p1"), Some("/dev/nvme0n1"));
+        assert_eq!(nvme_parent_name("/dev/nvme0n1"), None);
+        assert_eq!(nvme_parent_name("/dev/nvme0n1pfoo"), None);
+    }
+
     #[test]
     fn unicode_clipping_and_terminal_injection() {
         assert_eq!(fit("中文abc", 5), "中文a");
