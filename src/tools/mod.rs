@@ -6,11 +6,16 @@ mod license;
 mod ntp;
 mod rdp_cert;
 mod runtime_install;
+mod s3;
 mod smb;
 mod storage;
 mod vpk;
 mod windows_tools;
 mod wol;
+
+pub fn s3_copy(args: &[String]) -> Result<(), String> {
+    s3::copy(args)
+}
 
 use crate::{
     terminal::Key,
@@ -45,6 +50,7 @@ enum Kind {
     InstallPython,
     InstallRust,
     Vpk,
+    S3,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -80,6 +86,7 @@ enum ResultData {
     LanguageInit(String),
     Install(runtime_install::Language, String),
     Vpk(String),
+    S3(Vec<s3::Item>, Option<String>),
 }
 struct Job {
     kind: Kind,
@@ -96,7 +103,7 @@ impl Drop for Job {
             if worker.is_finished()
                 || (cfg!(unix) && self.kind == Kind::Smb)
                 || matches!(self.kind, Kind::Zfs | Kind::Btrfs | Kind::Mdadm)
-                || self.kind == Kind::Dmesg
+                || matches!(self.kind, Kind::Dmesg | Kind::S3)
             {
                 let _ = worker.join();
             }
@@ -137,6 +144,8 @@ pub struct Tools {
     install_forms: [runtime_install::Form; 3],
     vpk_path: Option<std::path::PathBuf>,
     vpk: vpk::Form,
+    s3_path: Option<std::path::PathBuf>,
+    s3: s3::Browser,
 }
 
 impl Tools {
@@ -208,6 +217,14 @@ impl Tools {
                 kind: Kind::Vpk,
                 title: "Velopack VPK 安装工具",
                 description: "通过 .NET 全局工具安装 VPK",
+            });
+        }
+        tools.s3_path = s3::detect();
+        if tools.s3_path.is_some() {
+            tools.entries.push(Entry {
+                kind: Kind::S3,
+                title: "S3 文件浏览器",
+                description: "浏览 AWS CLI 已授权的存储桶与对象",
             });
         }
         tools
@@ -296,6 +313,8 @@ impl Tools {
             ],
             vpk_path: None,
             vpk: vpk::Form::new(),
+            s3_path: None,
+            s3: s3::Browser::default(),
         }
     }
 
@@ -320,6 +339,10 @@ impl Tools {
         };
         let server = self.server.clone();
         let dmesg_path = self.dmesg_path.clone();
+        let s3_path = self.s3_path.clone();
+        let s3_bucket = self.s3.bucket.clone();
+        let s3_prefix = self.s3.prefix.clone();
+        let s3_token = self.s3.page_token.clone();
         if kind != Kind::Ntp {
             self.started = Some((kind, Instant::now()));
         } else {
@@ -350,6 +373,18 @@ impl Tools {
                     Err("请选择安装操作".into())
                 }
                 Kind::Vpk => Err("请选择 VPK 安装操作".into()),
+                Kind::S3 => s3_path
+                    .ok_or("找不到 AWS CLI".to_string())
+                    .and_then(|path| {
+                        s3::list(
+                            &path,
+                            &s3_bucket,
+                            &s3_prefix,
+                            s3_token.as_deref(),
+                            &cancelled,
+                        )
+                    })
+                    .map(|(items, token)| ResultData::S3(items, token)),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -587,6 +622,7 @@ impl Tools {
                         self.install_forms[language.index()].finish(Ok(outcome))
                     }
                     Ok(ResultData::Vpk(outcome)) => self.vpk.finish(Ok(outcome)),
+                    Ok(ResultData::S3(items, token)) => self.s3.finish(Ok((items, token))),
                     Ok(ResultData::RdpCert(mode, outcome)) => {
                         self.rdp_cert.finish(mode, Ok(outcome))
                     }
@@ -611,6 +647,8 @@ impl Tools {
                             self.install_forms[language.index()].finish(Err(error));
                         } else if kind == Kind::Vpk {
                             self.vpk.finish(Err(error));
+                        } else if kind == Kind::S3 {
+                            self.s3.finish(Err(error));
                         } else if kind == Kind::RdpCert {
                             self.rdp_cert.finish(rdp_cert::Mode::Query, Err(error));
                         } else if kind == Kind::Wol {
@@ -653,6 +691,20 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::S3) {
+            return match self.s3.input(key, self.job.is_some()) {
+                s3::Input::Handled => true,
+                s3::Input::Unhandled => false,
+                s3::Input::Back => {
+                    self.page = None;
+                    true
+                }
+                s3::Input::Refresh => {
+                    self.refresh(Kind::S3);
+                    true
+                }
+            };
+        }
         if self.page == Some(Kind::Vpk) {
             return match self.vpk.input(key, self.job.is_some()) {
                 vpk::Input::Handled => true,
@@ -915,7 +967,9 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind.auto_refresh() || matches!(kind, Kind::Windows | Kind::RdpCert) {
+                    if kind.auto_refresh()
+                        || matches!(kind, Kind::Windows | Kind::RdpCert | Kind::S3)
+                    {
                         self.refresh(kind);
                     }
                 }
@@ -949,10 +1003,14 @@ impl Tools {
             Some(Kind::InstallPython) => self.install_forms[1].footer(),
             Some(Kind::InstallRust) => self.install_forms[2].footer(),
             Some(Kind::Vpk) => self.vpk.footer(),
+            Some(Kind::S3) => self.s3.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::S3) {
+            return self.s3.rows(width, height, self.job.is_some());
+        }
         if self.page == Some(Kind::Vpk)
             && let Some(path) = &self.vpk_path
         {
@@ -1104,6 +1162,7 @@ impl Tools {
                     unreachable!("Install rows rendered above")
                 }
                 Some(Kind::Vpk) => unreachable!("VPK rows rendered above"),
+                Some(Kind::S3) => unreachable!("S3 rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(

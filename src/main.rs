@@ -11,6 +11,19 @@ use std::{
 };
 
 fn run() -> Result<(), String> {
+    let initial_args: Vec<String> = std::env::args().skip(1).collect();
+    if initial_args.first().is_some_and(|arg| arg == "s3-cp") {
+        if initial_args.len() == 2 && matches!(initial_args[1].as_str(), "--help" | "-h") {
+            println!(
+                "用法: ltaskmgr s3-cp <源> <目标> [AWS s3 cp 选项]\n使用已安装的 AWS CLI 和其凭据配置。\n示例: ltaskmgr s3-cp ./file s3://my-bucket/file"
+            );
+            return Ok(());
+        }
+        if initial_args.len() < 3 {
+            return Err("s3-cp 需要源和目标；使用 s3-cp --help 查看用法".into());
+        }
+        return tools::s3_copy(&initial_args[1..]);
+    }
     let mut interval = Duration::from_secs(1);
     let mut snapshot_only = false;
     let mut jsonl = false;
@@ -19,6 +32,9 @@ fn run() -> Result<(), String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
+                println!(
+                    "S3 复制: ltaskmgr s3-cp <源> <目标> [AWS s3 cp 选项]\nS3 浏览器: 工具页中的 S3 文件浏览器（需安装 AWS CLI）。\n"
+                );
                 println!(
                     "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot | --jsonl [--count N]]\n\nTab / 1–8 / F1–F8 切换进程、系统资源、传感器、网卡、硬盘、系统信息、总线和工具页面，? 查看快捷键，q 退出。\n工具：本机 SMB、ZFS、Btrfs、MD RAID（缺少依赖时隐藏），以及 NTP 查询与确认校时、WOL 网络唤醒、磁盘循环写入测试、空项目初始化和独立的 Node.js/Python/Rust 环境安装工具、Velopack VPK 安装工具。Linux/macOS 提供动态 Kernel dmesg 日志。Windows 系统工具提供 WSL2、远程桌面和逐项或批量确认的可选应用卸载；WSL/RDP 权限不足时按需弹出 UAC helper。远程桌面证书工具支持预览并设置 PFX 或 PEM 证书，设置需管理员权限。Windows 许可工具通过 slmgr.vbs 查看许可、设置 KMS 主机和产品密钥并激活。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。\n--jsonl 持续输出 JSON Lines，每次采集一行；--count N 输出 N 次后退出。"
                 );

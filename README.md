@@ -134,6 +134,7 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 | 总线 | `/` / `Enter` / `Esc` | 输入搜索 / 完成输入 / 清除搜索 |
 | 总线 | `PgUp` / `PgDn` / `Home` / `End` | 翻页查看详情 / 选择首尾节点 |
 | 工具 | `↑` / `↓` / `Enter` | 选择 / 打开工具 |
+| S3 文件浏览器 | `↑↓` / `Enter` / `←` / `r` / `n` | 选择 / 进入 / 返回上级 / 刷新 / 下一页 |
 | SMB | `r` / `Esc` | 刷新 / 返回工具列表 |
 | ZFS / Btrfs / MD RAID | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新 / 滚动 / 翻页 / 返回工具列表 |
 | NTP | `e` / `Enter` / `r` | 编辑服务器 / 查询 / 重新查询 |
@@ -148,6 +149,8 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 搜索和确认时，普通字母按当前输入模式处理；`Ctrl+C` 始终退出。进程选择按 PID + 启动时间保持，避免排序刷新时误操作邻近行。
 
 ## 可选工具
+
+安装并配置 AWS CLI 后，可在工具页浏览 S3 存储桶与对象。复制使用 `ltaskmgr s3-cp <源> <目标> [AWS s3 cp 选项]`，例如 `ltaskmgr s3-cp ./file s3://my-bucket/file`；目录复制可加 `--recursive`。浏览器只读，复制命令须明确执行。详见 [工具说明](docs/tools.md)。
 
 WOL 工具使用原生 UDP，兼容 Linux、Windows、macOS，无外部依赖。填写目标网卡 MAC（冒号、短横线或连续 12 位十六进制），默认目标 `255.255.255.255:9`；可改为子网广播地址，并指定本机网卡 IPv4。`Enter` 保存字段，`s` 才发送一次 Magic Packet，打开页面和刷新不会发送。成功提示只表示数据包已发出，不能确认设备已经开机；目标设备需要启用固件/网卡 WOL，广播需能到达目标网络。
 
@@ -214,7 +217,7 @@ src/json.rs       CLI / C ABI 共用的 JSON schema
 src/ffi.rs        C ABI 句柄、JSON 输出与内存释放
 src/terminal.rs   Windows Console / Unix termios 与终端恢复
 src/ui.rs         八个 Tab、键盘操作、图表和布局
-src/tools/        内部可选工具注册、异步查询、SMB、NTP、WOL、RDP 证书、ZFS、Btrfs 与 MD RAID
+src/tools/        内部可选工具注册、异步查询、SMB、NTP、WOL、S3、RDP 证书、ZFS、Btrfs 与 MD RAID
 src/buses/        原生总线设备树与 PCIe 链路属性
 src/collector.rs  跨平台采集线程与进程操作
 src/hardware.rs   Linux hwmon
