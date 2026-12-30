@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "ltaskmgr"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aws-config",
  "aws-sdk-s3",
