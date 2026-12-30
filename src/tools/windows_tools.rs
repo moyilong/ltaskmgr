@@ -624,7 +624,7 @@ mod tests {
         form.input(Key::Enter, false);
         assert!(matches!(
             form.input(Key::Char('y'), false),
-            Input::Apply(Action::RemoveApp(7))
+            Input::Apply(Action::RemoveApp(index)) if index == APPS.len() - 1
         ));
         assert!(matches!(form.input(Key::Char('y'), true), Input::Handled));
         assert!(form.report.is_none());
@@ -639,7 +639,7 @@ mod tests {
                 .unwrap()
                 .contains("Access denied")
         );
-        assert!(Action::RemoveApp(8).id().is_err());
+        assert!(Action::RemoveApp(APPS.len()).id().is_err());
         for index in 0..=LAST_ACTION {
             assert!(!Action::at(index).id().unwrap().contains('\''));
         }
