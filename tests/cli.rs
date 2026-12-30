@@ -119,7 +119,8 @@ fn snapshot_works_without_an_interactive_terminal() {
         String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8_lossy(&output.stdout);
-    for heading in ["CPU", "内存", "GPU", "磁盘", "传感器"] {
+    // Headless runners may have no GPU; the UI intentionally hides that section.
+    for heading in ["CPU", "内存", "磁盘", "传感器"] {
         assert!(text.contains(heading), "missing {heading}");
     }
     assert!(!text.contains('\x1b'));
