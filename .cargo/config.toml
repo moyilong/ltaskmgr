@@ -2,6 +2,8 @@
 # musl-gcc can inject a different musl installation into self-contained links.
 # Alpine host builds still need the gcc package for libgcc_s.so when linking
 # build-time proc-macro shared libraries (see docs/packaging.md).
+# Native C dependencies use a target-specific musl-gcc via CC_<target> in CI;
+# that compiler does not replace rust-lld as the Rust target linker.
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
 rustflags = ["-C", "link-self-contained=yes"]

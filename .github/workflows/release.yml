@@ -65,14 +65,19 @@ jobs:
         with:
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
+      - name: Prepare musl C compiler
+        if: contains(matrix.target, 'musl')
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC_${BUILD_TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+          musl-gcc --version
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
         if: ${{ !contains(matrix.target, 'musl') }}
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
-      - name: Check musl test startup
-        if: contains(matrix.target, 'musl')
-        run: cargo test --locked --target ${{ matrix.target }} -- --list
       - name: Test
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Check installer (Unix)
