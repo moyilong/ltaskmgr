@@ -1,6 +1,7 @@
 use aes::Aes128;
 use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
 use des::Des;
+use flate2::{Compression as GzipLevel, write::GzEncoder};
 use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -8,6 +9,7 @@ use sm3::Sm3;
 use sm4::Sm4;
 use std::{
     hint::black_box,
+    io::Write,
     sync::{
         Arc, Barrier, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,8 +17,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use xz2::{
+    stream::{LzmaOptions, Stream},
+    write::XzEncoder,
+};
 
-pub const NAMES: [&str; 10] = [
+pub const NAMES: [&str; 18] = [
     "质数搜索",
     "MD5",
     "SHA1",
@@ -27,6 +33,14 @@ pub const NAMES: [&str; 10] = [
     "SM4",
     "AES-128",
     "DES",
+    "gzip",
+    "zstd",
+    "lz4",
+    "xz",
+    "lzma",
+    "bzip2",
+    "lzo",
+    "snappy",
 ];
 const WINDOW: Duration = Duration::from_millis(300);
 
@@ -75,7 +89,7 @@ fn primes(limit: u64) -> u64 {
 }
 
 fn measure(
-    mut operation: impl FnMut() -> usize,
+    mut operation: impl FnMut() -> Result<usize, String>,
     stop: &AtomicBool,
     deadline: Instant,
 ) -> Result<usize, String> {
@@ -84,7 +98,7 @@ fn measure(
         if stop.load(Ordering::Relaxed) {
             return Err("CPU 跑分已取消".into());
         }
-        work += operation();
+        work += operation()?;
     }
     Ok(work)
 }
@@ -94,7 +108,7 @@ fn hash<D: Digest + Default>(stop: &AtomicBool, deadline: Instant) -> Result<usi
     measure(
         || {
             black_box(D::digest(black_box(&data)));
-            data.len()
+            Ok(data.len())
         },
         stop,
         deadline,
@@ -113,7 +127,68 @@ fn encrypt<C: BlockEncrypt + KeyInit>(
                 cipher.encrypt_block(&mut block);
             }
             black_box(&block);
-            1024 * block.len()
+            Ok(1024 * block.len())
+        },
+        stop,
+        deadline,
+    )
+}
+
+fn compression_input() -> Vec<u8> {
+    let mut data = vec![0u8; 65536];
+    let mut state = 0x1234_5678u32;
+    for byte in &mut data[..8192] {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *byte = state as u8;
+    }
+    for index in 8192..data.len() {
+        data[index] = data[index - 8192];
+    }
+    data
+}
+
+fn compress_once(index: usize, data: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(match index {
+        10 => {
+            let mut encoder = GzEncoder::new(Vec::new(), GzipLevel::fast());
+            encoder.write_all(data).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())?
+        }
+        11 => zstd::bulk::compress(data, 1).map_err(|e| e.to_string())?,
+        12 => lz4_flex::compress_prepend_size(data),
+        13 => {
+            let mut encoder = XzEncoder::new(Vec::new(), 1);
+            encoder.write_all(data).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())?
+        }
+        14 => {
+            let options = LzmaOptions::new_preset(1).map_err(|e| e.to_string())?;
+            let stream = Stream::new_lzma_encoder(&options).map_err(|e| e.to_string())?;
+            let mut encoder = XzEncoder::new_stream(Vec::new(), stream);
+            encoder.write_all(data).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())?
+        }
+        15 => {
+            let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+            encoder.write_all(data).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())?
+        }
+        16 => lzo1x::compress(data),
+        17 => snap::raw::Encoder::new()
+            .compress_vec(data)
+            .map_err(|e| e.to_string())?,
+        _ => unreachable!(),
+    })
+}
+
+fn compress(index: usize, stop: &AtomicBool, deadline: Instant) -> Result<usize, String> {
+    let data = compression_input();
+    measure(
+        || {
+            black_box(compress_once(index, &data)?);
+            Ok(data.len())
         },
         stop,
         deadline,
@@ -125,7 +200,7 @@ fn workload(index: usize, stop: &AtomicBool, deadline: Instant) -> Result<usize,
         0 => measure(
             || {
                 black_box(primes(black_box(10_000)));
-                1
+                Ok(1)
             },
             stop,
             deadline,
@@ -138,7 +213,8 @@ fn workload(index: usize, stop: &AtomicBool, deadline: Instant) -> Result<usize,
         6 => hash::<Sm3>(stop, deadline),
         7 => encrypt::<Sm4>(stop, deadline),
         8 => encrypt::<Aes128>(stop, deadline),
-        _ => encrypt::<Des>(stop, deadline),
+        9 => encrypt::<Des>(stop, deadline),
+        _ => compress(index, stop, deadline),
     }
 }
 
@@ -209,6 +285,7 @@ pub fn progress() -> Arc<AtomicUsize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn prime_count_and_cancel() {
@@ -229,6 +306,50 @@ mod tests {
                 assert_eq!(score.name, name);
                 assert!(score.rate.is_finite() && score.rate > 0.0);
             }
+        }
+    }
+
+    #[test]
+    fn compression_formats_round_trip() {
+        let input = compression_input();
+        for (index, name) in NAMES.iter().enumerate().skip(10) {
+            let compressed = compress_once(index, &input).unwrap();
+            let restored = match index {
+                10 => {
+                    let mut output = Vec::new();
+                    flate2::read::GzDecoder::new(compressed.as_slice())
+                        .read_to_end(&mut output)
+                        .unwrap();
+                    output
+                }
+                11 => zstd::bulk::decompress(&compressed, input.len()).unwrap(),
+                12 => lz4_flex::decompress_size_prepended(&compressed).unwrap(),
+                13 | 14 => {
+                    let stream = if index == 13 {
+                        Stream::new_stream_decoder(u64::MAX, 0).unwrap()
+                    } else {
+                        Stream::new_lzma_decoder(u64::MAX).unwrap()
+                    };
+                    let mut output = Vec::new();
+                    xz2::read::XzDecoder::new_stream(compressed.as_slice(), stream)
+                        .read_to_end(&mut output)
+                        .unwrap();
+                    output
+                }
+                15 => {
+                    let mut output = Vec::new();
+                    bzip2::read::BzDecoder::new(compressed.as_slice())
+                        .read_to_end(&mut output)
+                        .unwrap();
+                    output
+                }
+                16 => lzo1x::decompress(&compressed, input.len()).unwrap(),
+                17 => snap::raw::Decoder::new()
+                    .decompress_vec(&compressed)
+                    .unwrap(),
+                _ => unreachable!(),
+            };
+            assert_eq!(restored, input, "{name}");
         }
     }
 }

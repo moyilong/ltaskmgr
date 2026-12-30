@@ -29,6 +29,13 @@ sm3 = "0.4"
 sm4 = "0.5"
 aes = "0.8"
 des = "0.8"
+flate2 = "1"
+zstd = "0.13"
+lz4_flex = "0.14"
+bzip2 = "0.6"
+snap = "1"
+rust-lzo1x = "0.5"
+xz2 = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

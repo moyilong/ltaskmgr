@@ -239,7 +239,7 @@ impl Tools {
         tools.entries.push(Entry {
             kind: Kind::CpuBench,
             title: "CPU 跑分",
-            description: "质数搜索及哈希、国密和分组加密吞吐量",
+            description: "质数、哈希、加密与压缩吞吐量",
         });
         tools
     }
@@ -1175,7 +1175,7 @@ impl Tools {
                 Some(Kind::CpuBench) => {
                     rows.push(line("CPU 跑分", Style::Header));
                     rows.push(line(
-                        "各项目运行约 300 ms；哈希与加密允许使用 SIMD。",
+                        "各项目运行约 300 ms；允许使用可用的 SIMD 加速。",
                         Style::Muted,
                     ));
                     if self
