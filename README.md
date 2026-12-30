@@ -31,7 +31,7 @@ Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和
 
 内存型号（料号）、速率和容量通过 Windows 固件表、Linux SMBIOS 表或 macOS IOKit 获取，不调用 dmidecode、WMI 命令或 system_profiler。每条内存按“DIMM x  速率：XXX MT/s  型号：XXX  容量：XXX”显示，缺失字段显示 N/A。SMBIOS 优先显示配置速率（MT/s），其次显示标称速率；容量按每条内存的实际报告值读取，支持扩展容量字段，不用总内存平均推算。Linux 固件表可能需要适当读取权限。
 
-CPU 信息使用现有系统采集和 Rust 原生指令检测，不增加依赖包或外部命令。Linux 漏洞状态直接读取内核 vulnerabilities 目录，包含 Spectre、Meltdown 及该内核公开的其他条目。Windows 使用原生系统查询读取 Spectre v2 / Meltdown 缓解状态；未提供的项目（包括 macOS 未接入的状态）显示未知，不通过型号猜测安全性。显示缓解状态不等同于安全审计。
+CPU 信息使用现有系统采集和 Rust 原生指令检测，不增加依赖包或外部命令。Linux 漏洞状态直接读取内核 vulnerabilities 目录，展示该内核实际公开的条目。Windows 使用原生系统查询读取 Spectre v2 / Meltdown 缓解状态；查询未返回任何项目时隐藏整个“漏洞与缓解”区域。macOS 暂未接入该状态，因此也隐藏此区域；不通过型号猜测安全性。显示缓解状态不等同于安全审计。
 
 系统信息页显示系统实际导出的 TPM 型号/厂商描述、TPM 1.2/2.0 版本、规范修订、固件版本和授权/启用状态。Windows 使用 TPM Base Services，Linux 使用 sysfs 与 TPM 设备节点，型号结合 SMBIOS Type 43；不依赖外部工具。启动采集器时读取一次，不在系统信息页轮询。权限不足或字段未导出时保留未知状态；macOS 没有标准 TPM 查询接口，Secure Enclave 不作为 TPM 展示。
 

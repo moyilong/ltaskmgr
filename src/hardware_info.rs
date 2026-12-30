@@ -361,11 +361,6 @@ fn vulnerabilities() -> Vec<(String, String)> {
             ))
         })
         .collect();
-    for name in ["spectre_v1", "spectre_v2", "meltdown"] {
-        if !entries.iter().any(|(key, _)| key == name) {
-            entries.push((name.into(), "未知".into()));
-        }
-    }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
 }
@@ -395,6 +390,9 @@ fn vulnerabilities() -> Vec<(String, String)> {
 
 #[cfg(any(windows, test))]
 fn windows_vulnerabilities(kva: Option<u32>, speculation: Option<u32>) -> Vec<(String, String)> {
+    if kva.is_none() && speculation.is_none() {
+        return Vec::new();
+    }
     let meltdown = match kva {
         Some(flags) if flags & 1 != 0 => "Mitigation: KVA shadow",
         Some(flags) if flags & (1 << 5) != 0 && flags & (1 << 4) == 0 => "Not affected",
@@ -417,9 +415,7 @@ fn windows_vulnerabilities(kva: Option<u32>, speculation: Option<u32>) -> Vec<(S
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn vulnerabilities() -> Vec<(String, String)> {
-    ["Spectre v1", "Spectre v2", "Meltdown"]
-        .map(|name| (name.into(), "未知".into()))
-        .into()
+    Vec::new()
 }
 
 #[cfg(target_os = "macos")]
@@ -624,11 +620,7 @@ mod tests {
 
     #[test]
     fn unavailable_mitigation_flags_are_not_reported_as_safe() {
-        assert!(
-            windows_vulnerabilities(None, None)
-                .iter()
-                .all(|(_, status)| status == "未知")
-        );
+        assert!(windows_vulnerabilities(None, None).is_empty());
         assert_eq!(windows_vulnerabilities(Some(0), Some(0))[2].1, "未知");
         assert_eq!(
             windows_vulnerabilities(Some(1 << 5), None)[2].1,

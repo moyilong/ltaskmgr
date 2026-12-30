@@ -1685,7 +1685,9 @@ impl App {
                 }
             }
         }
-        sections.push((rows.len(), "漏洞与缓解 · 操作系统报告"));
+        if !cpu.vulnerabilities.is_empty() {
+            sections.push((rows.len(), "漏洞与缓解 · 操作系统报告"));
+        }
         for (name, status) in &cpu.vulnerabilities {
             let style = if status.starts_with("Vulnerable")
                 || status.contains("未启用")
@@ -2269,6 +2271,17 @@ mod tests {
         assert!(text.contains("TPM 版本：2.0"));
         assert!(text.contains("型号描述：N/A"));
         assert!(text.contains("权限不足"));
+        assert!(!text.contains("漏洞与缓解"));
+
+        app.snapshot.as_mut().unwrap().cpu_info.vulnerabilities =
+            vec![("Spectre v2".into(), "Mitigation: enabled".into())];
+        let text = app
+            .system_info(80)
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<String>();
+        assert!(text.contains("漏洞与缓解"));
+        assert!(text.contains("Spectre v2"));
 
         for notes in [
             vec![],
