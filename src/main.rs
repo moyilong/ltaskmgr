@@ -17,7 +17,7 @@ use std::{
     version,
     args_conflicts_with_subcommands = true,
     about = "Rust 控制台任务与系统资源管理器",
-    after_help = "交互模式：Tab / 1–8 / F1–F8 切换页面，? 查看快捷键，q 退出。\n工具页的 S3 浏览器打开后提示输入 EP、AK、SK 和区域；SK 会遮盖。\n复制示例：ltaskmgr s3-cp ./file s3://my-bucket/file\n单次 JSON：ltaskmgr --jsonl --count 1"
+    after_help = "交互模式：Tab / 1–8 / F1–F8 切换页面，? 查看快捷键，q 退出。\n工具页可选择 CPU 跑分，按 s 开始、x 取消。S3 浏览器打开后提示输入 EP、AK、SK 和区域；SK 会遮盖。\n复制示例：ltaskmgr s3-cp ./file s3://my-bucket/file\n单次 JSON：ltaskmgr --jsonl --count 1"
 )]
 struct Cli {
     #[command(subcommand)]
