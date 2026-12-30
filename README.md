@@ -60,6 +60,7 @@ cargo build --release --locked
 ```
 
 - Linux：需要 C 链接器，Debian/Ubuntu 通常由 `build-essential` 提供。
+- Alpine 源码构建：安装 `gcc`（`apk add --no-cache gcc`）。即使最终 CLI 静态链接，编译期的 Rust proc-macro 仍需链接 `libgcc_s.so`；只有运行库 `libgcc_s.so.1` 不够。
 - macOS：需要 Xcode Command Line Tools (`xcode-select --install`)。
 - Windows：使用 MSVC Rust 工具链和 Visual Studio Build Tools 的 C++ 桌面开发组件。推荐 Windows Terminal / PowerShell；程序启动后会启用 UTF-8 和 VT 输出，退出时恢复原设置。
 - 建议终端尺寸 **100 × 30** 或更大；最低 **60 × 16**。使用支持中文和方块字符的等宽终端字体。

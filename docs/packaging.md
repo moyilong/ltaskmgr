@@ -23,7 +23,7 @@
 - DEB/RPM 安装 CLI、监控动态库、C 头文件、示例和文档；可执行文件位于 `/usr/bin/ltaskmgr`，头文件位于 `/usr/include/ltaskmgr.h`。DEB 库位于 `/usr/lib`，RPM 位于 `/usr/lib64`。
 - GNU x86_64 使用 Ubuntu 22.04 runner，声明 glibc ≥ 2.35；GNU ARM64 使用 Ubuntu 24.04 runner，声明 glibc ≥ 2.39。RPM 安装时同样检查 glibc 版本。需要更老发行版时，应在较老 glibc 构建环境重新编译。
 - APK 使用静态 musl CLI，不混入 GNU/glibc `.so`。Linux Homebrew 使用同一 musl 归档；这两个渠道提供 CLI，C ABI 开发使用 GNU 包/归档。macOS Homebrew 安装 CLI 和 dylib/头文件。
-- x86_64/aarch64 musl 构建由 `.cargo/config.toml` 统一使用 Rust 自带的 `rust-lld` 与 musl CRT/libc，不需要安装 `musl-tools`。不要用 `CARGO_TARGET_*_LINKER=musl-gcc` 覆盖这套配置，以免混用系统与 Rust 自带的运行库。CI 先检查测试程序启动，再执行完整测试；发布时检查 CLI 无动态加载器/共享库依赖。静态 musl 丢弃 `cdylib` 的警告不影响 CLI，GNU/macOS/Windows 继续构建监控动态库。
+- x86_64/aarch64 musl 构建由 `.cargo/config.toml` 统一使用 Rust 自带的 `rust-lld` 与 musl CRT/libc，不需要安装 `musl-tools`。在 Alpine **本机**从源码构建时仍须安装 `gcc`（`apk add --no-cache gcc`）：编译期的 proc-macro 是共享库，链接时需要开发用的 `libgcc_s.so`，仅有运行库 `libgcc_s.so.1` 会报 `unable to find library -lgcc_s`。最终 musl CLI 仍检查为静态程序。不要用 `CARGO_TARGET_*_LINKER=musl-gcc` 覆盖这套配置，以免混用系统与 Rust 自带的运行库。CI 先检查测试程序启动，再执行完整测试；发布时检查 CLI 无动态加载器/共享库依赖。静态 musl 丢弃 `cdylib` 的警告不影响 CLI，GNU/macOS/Windows 继续构建监控动态库。
 - WinGet 使用现有 ZIP 的 portable 安装方式，创建 `ltaskmgr` 命令别名，声明 x64 VC++ 运行库依赖；监控 DLL/C 开发文件可从完整 ZIP 获取。
 - SMB/ZFS/Btrfs/mdadm 等工具依赖仍是可选项，不强制安装；程序缺少依赖时隐藏相应入口。
 
