@@ -64,6 +64,7 @@ pub enum Style {
     Header,
     Selected,
     Warning,
+    Critical,
     Time { start: usize, len: usize },
     Process { color: ProcessColor, selected: bool },
 }
@@ -77,6 +78,7 @@ impl Style {
             Self::Header => "\x1b[1;96m",
             Self::Selected => "\x1b[30;106m",
             Self::Warning => "\x1b[0;93m",
+            Self::Critical => "\x1b[1;97;41m",
             Self::Time { .. } => "\x1b[0;37m",
             Self::Process { color, selected } => color.ansi(selected),
         }
@@ -187,6 +189,95 @@ fn smart_field(label: &str, value: &str, label_width: usize, width: usize) -> St
         fit(label, label_width),
         fit(value, width - label_width - 2)
     )
+}
+
+fn smart_attribute_count(disk: &crate::smart::Device, id: u64) -> Option<u128> {
+    disk.attributes
+        .iter()
+        .find(|attribute| attribute.id == id)?
+        .raw
+        .parse()
+        .ok()
+}
+
+fn smart_value<'a>(disk: &'a crate::smart::Device, label: &str) -> Option<&'a str> {
+    disk.values
+        .iter()
+        .find(|(name, _)| name == label)
+        .map(|(_, value)| value.as_str())
+}
+
+fn smart_temperature(disk: &crate::smart::Device) -> Option<f64> {
+    smart_value(disk, "温度")?
+        .strip_suffix(" °C")?
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && (-40.0..=125.0).contains(value))
+}
+
+fn smart_remaining_life(disk: &crate::smart::Device) -> Option<u64> {
+    let used = smart_value(disk, "已用寿命")?
+        .strip_suffix('%')?
+        .parse::<u64>()
+        .ok()?;
+    Some(100u64.saturating_sub(used))
+}
+
+fn smart_alerts(disk: &crate::smart::Device) -> Vec<String> {
+    let mut alerts = Vec::new();
+    if let Some(count) = smart_attribute_count(disk, 198).filter(|count| *count > 0) {
+        alerts.push(format!("无法纠正坏块：{count}（ATA 离线扫描）"));
+    }
+    if let Some(remaining) = smart_remaining_life(disk).filter(|value| *value < 20) {
+        alerts.push(format!("剩余寿命：{remaining}%（低于 20%）"));
+    }
+    if let Some(temp) = smart_temperature(disk).filter(|value| *value >= 60.0) {
+        alerts.push(format!("温度过高：{temp:.1} °C（达到 60 °C）"));
+    }
+    if disk.protocol == "NVMe"
+        && let Some(count) = smart_value(disk, "介质 / 数据完整性错误")
+            .and_then(|value| value.parse::<u128>().ok())
+            .filter(|count| *count > 0)
+    {
+        alerts.push(format!("NVMe 介质 / 数据完整性错误：{count}"));
+    }
+    alerts
+}
+
+fn smart_reliability_rows(
+    disk: &crate::smart::Device,
+    label_width: usize,
+    width: usize,
+) -> Vec<Line> {
+    let bad_blocks = smart_attribute_count(disk, 5);
+    let uncorrectable = smart_attribute_count(disk, 198);
+    [
+        (
+            "坏块数量",
+            bad_blocks
+                .map(|count| format!("{count}（已重映射扇区）"))
+                .unwrap_or_else(|| "N/A".into()),
+        ),
+        ("纠正坏块数量", "N/A（未提供独立计数）".into()),
+        (
+            "无法纠正坏块数量",
+            uncorrectable
+                .map(|count| format!("{count}（ATA 离线扫描）"))
+                .unwrap_or_else(|| "N/A".into()),
+        ),
+    ]
+    .into_iter()
+    .map(|(label, value)| {
+        line(
+            smart_field(label, &value, label_width, width),
+            if label == "无法纠正坏块数量" && uncorrectable.is_some_and(|count| count > 0) {
+                Style::Critical
+            } else {
+                Style::Normal
+            },
+        )
+    })
+    .collect()
 }
 
 fn bar(value: f64, width: usize) -> String {
@@ -1417,6 +1508,30 @@ impl App {
         let mut rows = Vec::new();
         let mut anchors = Vec::new();
         let mut sections = Vec::new();
+        let label_width = data
+            .smart
+            .devices
+            .iter()
+            .flat_map(|disk| &disk.values)
+            .map(|(label, _)| label.width())
+            .max()
+            .unwrap_or(0)
+            .max("序列号".width())
+            .max("无法纠正坏块数量".width());
+        if !data.smart.devices.is_empty() {
+            sections.push((rows.len(), "坏块与寿命 · SMART 摘要"));
+            for disk in &data.smart.devices {
+                rows.push(line(
+                    format!("{} · {}", disk.model, disk.path),
+                    Style::Purple,
+                ));
+                for alert in smart_alerts(disk) {
+                    rows.push(line(format!("⚠ {alert}"), Style::Critical));
+                }
+                rows.extend(smart_reliability_rows(disk, label_width, width));
+                rows.push(line("", Style::Normal));
+            }
+        }
         anchors.push(('d', rows.len()));
         sections.push((rows.len(), "磁盘 · 容量与 I/O"));
         if data.disks.is_empty() {
@@ -1490,15 +1605,6 @@ impl App {
         if let Some(message) = &data.smart.message {
             rows.push(line(message, Style::Warning));
         }
-        let label_width = data
-            .smart
-            .devices
-            .iter()
-            .flat_map(|disk| &disk.values)
-            .map(|(label, _)| label.width())
-            .max()
-            .unwrap_or(0)
-            .max("序列号".width());
         for disk in &data.smart.devices {
             let status_style = match disk.health {
                 crate::smart::Health::Passed => Style::Accent,
@@ -1509,6 +1615,9 @@ impl App {
                 format!("{} · {} · {}", disk.model, disk.protocol, disk.path),
                 Style::Purple,
             ));
+            for alert in smart_alerts(disk) {
+                rows.push(line(format!("⚠ {alert}"), Style::Critical));
+            }
             rows.push(line(
                 smart_field("健康", disk.health.label(), label_width, width),
                 status_style,
@@ -2167,6 +2276,109 @@ pub fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_reliability_highlights_reported_risks_without_inventing_counts() {
+        let mut disk = crate::smart::Device {
+            path: "/dev/sda".into(),
+            model: "test".into(),
+            serial: String::new(),
+            protocol: "ATA".into(),
+            health: crate::smart::Health::Unknown,
+            values: vec![("温度".into(), "60 °C".into())],
+            attributes: vec![crate::smart::Attribute {
+                id: 198,
+                name: "Offline_Uncorrectable".into(),
+                value: "100".into(),
+                worst: "100".into(),
+                threshold: "0".into(),
+                raw: "2".into(),
+                failed: false,
+            }],
+            error: None,
+        };
+        let rows = smart_reliability_rows(&disk, 18, 80);
+        assert!(rows[0].text.contains("N/A"));
+        assert!(rows[1].text.contains("N/A"));
+        assert!(rows[2].text.contains("2（ATA 离线扫描）"));
+        assert!(styled_text(&rows[2], 80).starts_with("\x1b[1;97;41m"));
+        assert_eq!(smart_alerts(&disk).len(), 2);
+
+        disk.values.push(("已用寿命".into(), "81%".into()));
+        assert!(
+            smart_alerts(&disk)
+                .iter()
+                .any(|alert| alert.contains("19%"))
+        );
+        disk.values[0].1 = "59 °C".into();
+        disk.values[1].1 = "80%".into();
+        disk.attributes[0].raw = "0".into();
+        assert!(smart_alerts(&disk).is_empty());
+        disk.values
+            .push(("介质 / 数据完整性错误".into(), "1".into()));
+        disk.protocol = "NVMe".into();
+        assert!(
+            smart_alerts(&disk)
+                .iter()
+                .any(|alert| alert.contains("NVMe"))
+        );
+    }
+
+    #[test]
+    fn disk_page_puts_smart_summary_before_io() {
+        let mut app = App::new(Duration::from_secs(1));
+        app.update(Snapshot {
+            at: std::time::Instant::now(),
+            cpu: 0.0,
+            cores: vec![],
+            cpu_info: Default::default(),
+            memory_modules: vec![],
+            memory_used: 0,
+            memory_total: 0,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![],
+            processes: vec![],
+            disks: vec![Disk {
+                name: "/dev/sda".into(),
+                ..Default::default()
+            }],
+            gpus: vec![],
+            sensors: vec![],
+            notes: vec![],
+            smart: crate::smart::State {
+                devices: vec![crate::smart::Device {
+                    path: "/dev/sda".into(),
+                    model: "test".into(),
+                    serial: String::new(),
+                    protocol: "ATA".into(),
+                    health: crate::smart::Health::Unknown,
+                    values: vec![("温度".into(), "65 °C".into())],
+                    attributes: vec![],
+                    error: None,
+                }],
+                ..Default::default()
+            },
+            tpm: Default::default(),
+            buses: Default::default(),
+        });
+        let (rows, _) = app.disks(80);
+        let summary = rows
+            .iter()
+            .position(|row| row.text.contains("坏块与寿命"))
+            .unwrap();
+        let io = rows
+            .iter()
+            .position(|row| row.text.contains("磁盘 · 容量与 I/O"))
+            .unwrap();
+        assert!(summary < io);
+        assert!(
+            rows[..io]
+                .iter()
+                .any(|row| row.text.contains("纠正坏块数量"))
+        );
+        assert!(rows[..io].iter().any(|row| row.text.contains("温度过高")));
+    }
 
     #[test]
     fn nvme_partitions_follow_their_device() {
