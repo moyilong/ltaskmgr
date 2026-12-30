@@ -96,7 +96,7 @@ enum ResultData {
     Install(runtime_install::Language, String),
     Vpk(String),
     S3(Vec<s3::Item>, Option<String>),
-    CpuBench(Vec<cpu_bench::Score>),
+    CpuBench(cpu_bench::Report),
 }
 struct Job {
     kind: Kind,
@@ -155,7 +155,8 @@ pub struct Tools {
     vpk_path: Option<std::path::PathBuf>,
     vpk: vpk::Form,
     s3: s3::Browser,
-    cpu_bench_scores: Vec<cpu_bench::Score>,
+    cpu_bench_reports: [Option<cpu_bench::Report>; 2],
+    cpu_bench_mode: cpu_bench::Mode,
     cpu_bench_progress: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -327,7 +328,8 @@ impl Tools {
             vpk_path: None,
             vpk: vpk::Form::new(),
             s3: s3::Browser::default(),
-            cpu_bench_scores: Vec::new(),
+            cpu_bench_reports: [None, None],
+            cpu_bench_mode: cpu_bench::Mode::Single,
             cpu_bench_progress: cpu_bench::progress(),
         }
     }
@@ -580,18 +582,20 @@ impl Tools {
         });
     }
 
-    fn run_cpu_bench(&mut self) {
+    fn run_cpu_bench(&mut self, mode: cpu_bench::Mode) {
         if self.job.is_some() {
             return;
         }
-        self.cpu_bench_scores.clear();
+        self.cpu_bench_mode = mode;
+        self.cpu_bench_reports[usize::from(mode == cpu_bench::Mode::Multi)] = None;
         self.cpu_bench_progress.store(0, Ordering::Relaxed);
         let progress = Arc::clone(&self.cpu_bench_progress);
         let (sender, receiver) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&stop);
         let worker = thread::spawn(move || {
-            let _ = sender.send(cpu_bench::run(&cancelled, &progress).map(ResultData::CpuBench));
+            let _ =
+                sender.send(cpu_bench::run(mode, &cancelled, &progress).map(ResultData::CpuBench));
         });
         self.job = Some(Job {
             kind: Kind::CpuBench,
@@ -649,7 +653,10 @@ impl Tools {
                     Ok(ResultData::License(outcome)) => self.license.finish(Ok(outcome)),
                     Ok(ResultData::DiskTest(outcome)) => self.disk_test.finish(Ok(outcome)),
                     Ok(ResultData::Dmesg(snapshot)) => self.dmesg.finish(Ok(snapshot)),
-                    Ok(ResultData::CpuBench(scores)) => self.cpu_bench_scores = scores,
+                    Ok(ResultData::CpuBench(report)) => {
+                        let index = usize::from(report.mode == cpu_bench::Mode::Multi);
+                        self.cpu_bench_reports[index] = Some(report);
+                    }
                     Ok(ResultData::LanguageInit(outcome)) => self.language_init.finish(Ok(outcome)),
                     Ok(ResultData::Install(language, outcome)) => {
                         self.install_forms[language.index()].finish(Ok(outcome))
@@ -961,7 +968,12 @@ impl Tools {
                     self.message.clear();
                 }
                 Key::Char('r' | 'R') | Key::Enter if page != Kind::CpuBench => self.refresh(page),
-                Key::Char('s' | 'S') if page == Kind::CpuBench => self.run_cpu_bench(),
+                Key::Char('s' | 'S') if page == Kind::CpuBench => {
+                    self.run_cpu_bench(cpu_bench::Mode::Single)
+                }
+                Key::Char('m' | 'M') if page == Kind::CpuBench => {
+                    self.run_cpu_bench(cpu_bench::Mode::Multi)
+                }
                 Key::Char('x' | 'X') if page == Kind::CpuBench => {
                     if let Some(job) = &self.job {
                         job.stop.store(true, Ordering::Relaxed);
@@ -1042,7 +1054,7 @@ impl Tools {
             Some(Kind::InstallRust) => self.install_forms[2].footer(),
             Some(Kind::Vpk) => self.vpk.footer(),
             Some(Kind::S3) => self.s3.footer(),
-            Some(Kind::CpuBench) => "s开始跑分 x取消 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
+            Some(Kind::CpuBench) => "s单线程 m多线程 x取消 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
         }
     }
 
@@ -1161,7 +1173,7 @@ impl Tools {
                     }
                 }
                 Some(Kind::CpuBench) => {
-                    rows.push(line("CPU 跑分 · 单线程", Style::Header));
+                    rows.push(line("CPU 跑分", Style::Header));
                     rows.push(line(
                         "各项目运行约 300 ms；哈希与加密允许使用 SIMD。",
                         Style::Muted,
@@ -1173,16 +1185,25 @@ impl Tools {
                     {
                         let index = self.cpu_bench_progress.load(Ordering::Relaxed);
                         if let Some(name) = cpu_bench::NAMES.get(index) {
-                            rows.push(line(format!("正在测试：{name}"), Style::Accent));
+                            rows.push(line(
+                                format!("正在测试 {}：{name}", self.cpu_bench_mode.label()),
+                                Style::Accent,
+                            ));
                         }
-                    } else if self.cpu_bench_scores.is_empty() {
-                        rows.push(line("按 s 开始测试", Style::Normal));
+                    } else if self.cpu_bench_reports.iter().all(Option::is_none) {
+                        rows.push(line("按 s 运行单线程，按 m 运行多线程", Style::Normal));
                     }
-                    for score in &self.cpu_bench_scores {
+                    for report in self.cpu_bench_reports.iter().flatten() {
                         rows.push(line(
-                            format!("{:<10} {:>10.2} {}", score.name, score.rate, score.unit),
-                            Style::Normal,
+                            format!("{} · {} 线程", report.mode.label(), report.workers),
+                            Style::Header,
                         ));
+                        for score in &report.scores {
+                            rows.push(line(
+                                format!("{:<10} {:>10.2} {}", score.name, score.rate, score.unit),
+                                Style::Normal,
+                            ));
+                        }
                     }
                 }
                 Some(Kind::Zfs | Kind::Btrfs | Kind::Mdadm) => {

@@ -9,9 +9,10 @@ use sm4::Sm4;
 use std::{
     hint::black_box,
     sync::{
-        Arc,
+        Arc, Barrier, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -35,6 +36,27 @@ pub struct Score {
     pub unit: &'static str,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Single,
+    Multi,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "单线程",
+            Self::Multi => "多线程",
+        }
+    }
+}
+
+pub struct Report {
+    pub mode: Mode,
+    pub workers: usize,
+    pub scores: Vec<Score>,
+}
+
 fn primes(limit: u64) -> u64 {
     let mut count = 0;
     for n in 2..limit {
@@ -52,19 +74,22 @@ fn primes(limit: u64) -> u64 {
     count
 }
 
-fn measure(mut operation: impl FnMut() -> usize, stop: &AtomicBool) -> Result<f64, String> {
-    let start = Instant::now();
+fn measure(
+    mut operation: impl FnMut() -> usize,
+    stop: &AtomicBool,
+    deadline: Instant,
+) -> Result<usize, String> {
     let mut work = 0usize;
-    while start.elapsed() < WINDOW {
+    while Instant::now() < deadline {
         if stop.load(Ordering::Relaxed) {
             return Err("CPU 跑分已取消".into());
         }
         work += operation();
     }
-    Ok(work as f64 / start.elapsed().as_secs_f64())
+    Ok(work)
 }
 
-fn hash<D: Digest + Default>(stop: &AtomicBool) -> Result<f64, String> {
+fn hash<D: Digest + Default>(stop: &AtomicBool, deadline: Instant) -> Result<usize, String> {
     let data = [0x5au8; 65536];
     measure(
         || {
@@ -72,10 +97,14 @@ fn hash<D: Digest + Default>(stop: &AtomicBool) -> Result<f64, String> {
             data.len()
         },
         stop,
+        deadline,
     )
 }
 
-fn encrypt<C: BlockEncrypt + KeyInit>(stop: &AtomicBool) -> Result<f64, String> {
+fn encrypt<C: BlockEncrypt + KeyInit>(
+    stop: &AtomicBool,
+    deadline: Instant,
+) -> Result<usize, String> {
     let cipher = C::new(&Default::default());
     let mut block = GenericArray::<u8, C::BlockSize>::default();
     measure(
@@ -87,38 +116,90 @@ fn encrypt<C: BlockEncrypt + KeyInit>(stop: &AtomicBool) -> Result<f64, String> 
             1024 * block.len()
         },
         stop,
+        deadline,
     )
 }
 
-pub fn run(stop: &AtomicBool, progress: &AtomicUsize) -> Result<Vec<Score>, String> {
+fn workload(index: usize, stop: &AtomicBool, deadline: Instant) -> Result<usize, String> {
+    match index {
+        0 => measure(
+            || {
+                black_box(primes(black_box(10_000)));
+                1
+            },
+            stop,
+            deadline,
+        ),
+        1 => hash::<Md5>(stop, deadline),
+        2 => hash::<Sha1>(stop, deadline),
+        3 => hash::<Sha256>(stop, deadline),
+        4 => hash::<Sha384>(stop, deadline),
+        5 => hash::<Sha512>(stop, deadline),
+        6 => hash::<Sm3>(stop, deadline),
+        7 => encrypt::<Sm4>(stop, deadline),
+        8 => encrypt::<Aes128>(stop, deadline),
+        _ => encrypt::<Des>(stop, deadline),
+    }
+}
+
+fn run_with_workers(
+    mode: Mode,
+    workers: usize,
+    stop: &AtomicBool,
+    progress: &AtomicUsize,
+) -> Result<Report, String> {
     let mut scores = Vec::with_capacity(NAMES.len());
     for (index, name) in NAMES.iter().enumerate() {
         progress.store(index, Ordering::Relaxed);
-        let (rate, unit) = match index {
-            0 => (
-                measure(
-                    || {
-                        black_box(primes(black_box(10_000)));
-                        1
-                    },
-                    stop,
-                )?,
-                "次/秒",
-            ),
-            1 => (hash::<Md5>(stop)? / 1048576.0, "MiB/秒"),
-            2 => (hash::<Sha1>(stop)? / 1048576.0, "MiB/秒"),
-            3 => (hash::<Sha256>(stop)? / 1048576.0, "MiB/秒"),
-            4 => (hash::<Sha384>(stop)? / 1048576.0, "MiB/秒"),
-            5 => (hash::<Sha512>(stop)? / 1048576.0, "MiB/秒"),
-            6 => (hash::<Sm3>(stop)? / 1048576.0, "MiB/秒"),
-            7 => (encrypt::<Sm4>(stop)? / 1048576.0, "MiB/秒"),
-            8 => (encrypt::<Aes128>(stop)? / 1048576.0, "MiB/秒"),
-            _ => (encrypt::<Des>(stop)? / 1048576.0, "MiB/秒"),
+        if stop.load(Ordering::Relaxed) {
+            return Err("CPU 跑分已取消".into());
+        }
+        let (work, elapsed) = if workers == 1 {
+            let start = Instant::now();
+            let work = workload(index, stop, start + WINDOW)?;
+            (work, start.elapsed())
+        } else {
+            thread::scope(|scope| {
+                let barrier = Arc::new(Barrier::new(workers + 1));
+                let start = Arc::new(OnceLock::<Instant>::new());
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        let barrier = Arc::clone(&barrier);
+                        let start = Arc::clone(&start);
+                        scope.spawn(move || {
+                            barrier.wait();
+                            workload(index, stop, *start.get().unwrap() + WINDOW)
+                        })
+                    })
+                    .collect();
+                start.set(Instant::now()).unwrap();
+                barrier.wait();
+                let mut total = 0;
+                for handle in handles {
+                    total += handle.join().map_err(|_| "CPU 跑分线程异常退出")??;
+                }
+                Ok::<(usize, Duration), String>((total, start.get().unwrap().elapsed()))
+            })?
         };
+        let unit = if index == 0 { "次/秒" } else { "MiB/秒" };
+        let scale = if index == 0 { 1.0 } else { 1048576.0 };
+        let rate = work as f64 / elapsed.as_secs_f64() / scale;
         scores.push(Score { name, rate, unit });
     }
     progress.store(NAMES.len(), Ordering::Relaxed);
-    Ok(scores)
+    Ok(Report {
+        mode,
+        workers,
+        scores,
+    })
+}
+
+pub fn run(mode: Mode, stop: &AtomicBool, progress: &AtomicUsize) -> Result<Report, String> {
+    let workers = match mode {
+        Mode::Single => 1,
+        Mode::Multi => thread::available_parallelism().map_or(1, usize::from),
+    };
+    run_with_workers(mode, workers, stop, progress)
 }
 
 pub fn progress() -> Arc<AtomicUsize> {
@@ -133,16 +214,21 @@ mod tests {
     fn prime_count_and_cancel() {
         assert_eq!(primes(100), 25);
         let stop = AtomicBool::new(true);
-        assert!(run(&stop, &AtomicUsize::new(0)).is_err());
+        assert!(run(Mode::Single, &stop, &AtomicUsize::new(0)).is_err());
     }
 
     #[test]
     fn all_algorithms_produce_rates() {
-        let scores = run(&AtomicBool::new(false), &AtomicUsize::new(0)).unwrap();
-        assert_eq!(scores.len(), NAMES.len());
-        for (score, name) in scores.iter().zip(NAMES) {
-            assert_eq!(score.name, name);
-            assert!(score.rate.is_finite() && score.rate > 0.0);
+        for (mode, workers) in [(Mode::Single, 1), (Mode::Multi, 2)] {
+            let report =
+                run_with_workers(mode, workers, &AtomicBool::new(false), &AtomicUsize::new(0))
+                    .unwrap();
+            assert_eq!(report.workers, workers);
+            assert_eq!(report.scores.len(), NAMES.len());
+            for (score, name) in report.scores.iter().zip(NAMES) {
+                assert_eq!(score.name, name);
+                assert!(score.rate.is_finite() && score.rate > 0.0);
+            }
         }
     }
 }
