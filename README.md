@@ -80,7 +80,7 @@ Linux musl 目标默认静态链接，构建时可能提示 `dropping unsupporte
 
 ## 安装脚本
 
-Linux/macOS 可运行 `sh scripts/install.sh`，Windows 可运行 `.\scripts\install.ps1`。默认下载最新正式 Release，校验 SHA256 后安装到用户目录；支持指定版本和安装路径。Linux 支持 x86_64/ARM64，macOS 支持 Apple Silicon，Windows 支持 x64。另有内置的 `ltaskmgr pack|publish|install|update` 日期批次分发命令，支持 S3 发布、HTTP 下载与安装目录自动加入 PATH。参数见 [打包与分发](docs/packaging.md)。
+Linux/macOS 可运行 `sh scripts/install.sh`，Windows 可运行 `.\scripts\install.ps1`。默认下载最新正式 Release，校验 SHA256 后安装到用户目录；支持指定版本和安装路径。Linux 支持 x86_64/ARM64，macOS 支持 Apple Silicon，Windows 支持 x64。打包与发布流程见 [打包与分发](docs/packaging.md)。
 
 ## Tag 发布
 

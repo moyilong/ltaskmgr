@@ -9,14 +9,13 @@ fn help_and_invalid_args_do_not_enter_raw_mode() {
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("--snapshot"));
     assert!(String::from_utf8_lossy(&help.stdout).contains("--jsonl"));
-    for command in ["pack", "publish", "install", "update"] {
-        assert!(String::from_utf8_lossy(&help.stdout).contains(&format!("ltaskmgr {command}")));
-        let sub_help = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))
-            .args([command, "--help"])
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("ltaskmgr pack"));
+    for command in ["pack", "publish", "install", "update", "--package-help"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))
+            .arg(command)
             .output()
             .unwrap();
-        assert!(sub_help.status.success(), "{command}");
-        assert!(String::from_utf8_lossy(&sub_help.stdout).contains(&format!("ltaskmgr {command}")));
+        assert!(!output.status.success(), "{command}");
     }
     assert!(!help.stdout.contains(&0x1b));
     let bad = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))

@@ -1,24 +1,8 @@
 # 打包与分发
 
-## 内置日期批次发布工具
+## 发布流程
 
-`ltaskmgr` 现在提供独立的 `ltaskmgr-updater` Rust 库支持的 `pack`、`publish`、`install`、`update` 子命令。运行 `ltaskmgr --package-help` 查看参数。此流程使用 UTC 日期时间批次标识（默认 `YYYYMMDD-HHMMSS`），与 Cargo 包版本号无关；原有 GitHub Release 打包工作流仍按 tag 运行。
-
-```sh
-# 将指定可执行文件打成平台归档，并在 dist/ 生成 SHA256SUMS.txt
-ltaskmgr pack --file target/release/ltaskmgr --name ltaskmgr --target x86_64-unknown-linux-musl --date 20261229-120000
-
-# 使用 AWS CLI 凭据向 S3 兼容存储上传；成功后更新 ltaskmgr/latest
-ltaskmgr publish --archive dist/ltaskmgr-20261229-120000-x86_64-unknown-linux-musl.tar.gz --date 20261229-120000 --endpoint https://s3.example.com --bucket public-lfs --prefix ltaskmgr
-
-# 从公开 HTTP 地址下载 latest 或指定日期批次，校验 SHA256 后安装
-ltaskmgr install --base-url https://download.example.com/public-lfs/ltaskmgr --date 20261229-120000
-ltaskmgr update --base-url https://download.example.com/public-lfs/ltaskmgr
-```
-
-`--base-url` 可省略，改用 `LTASKMGR_BASE_URL` 环境变量指定公开 HTTP 下载根地址；未设置时会报错，因为仓库没有固定的公开下载域名。`--target` 可由 `LTASKMGR_TARGET` 指定；未设置时按当前系统和架构选择（Linux 默认 musl）。`--install-dir` 可由 `LTASKMGR_INSTALL_DIR` 指定；未设置时 Windows 使用 `%LOCALAPPDATA%/Programs/ltaskmgr`，Linux/macOS 使用 `~/.local/bin`。命令行参数优先于环境变量。
-
-`pack` 默认使用当前 UTC 日期时间；`publish` 必须明确传入相同的 `--date`。`--file` 可以指向任意指定的可执行文件，`--name` 控制归档和安装后的命令名，`--target` 控制平台归档格式。S3 通过已安装的 AWS CLI 及其标准凭据配置访问，下载使用 `curl`；Unix 打包和安装需要 `tar`、`sha256sum`。安装默认放入当前用户目录，自动把目录加入用户 PATH；新终端会话生效。Windows 使用 PowerShell 的 ZIP 和 SHA256 功能。没有自动安装外部命令或提权。
+主程序仅提供监控和内部工具入口；打包、发布与安装由仓库脚本及发布工作流执行。`updater/` 中的 Rust 库保留为独立组件，不连接到主程序命令行。
 
 发布工作流在生成 `SHA256SUMS.txt` 后，将 GitHub Release 的同一批文件同步到 RustFS 的 `public-lfs` bucket，键前缀为 `ltaskmgr/<tag>/`（例如 `ltaskmgr/v1.2.3/`）。上传完成后写入 `ltaskmgr/latest`，其文本内容为本次发布的 tag（例如 `v1.2.3`）。工作流需要配置仓库 Secrets：`S3_ENDPOINT`（含协议的 S3 API 地址）、`S3_ACCESS_KEY` 和 `S3_ACCESS_SECRET`。同步失败会使发布任务失败；上传使用 S3 路径式寻址。
 
