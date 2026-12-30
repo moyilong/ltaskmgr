@@ -3,6 +3,7 @@ mod terminal;
 mod tools;
 mod ui;
 
+use clap::{Args, Parser, Subcommand, error::ErrorKind};
 use collector::{Command, Event};
 use ltaskmgr_monitor::{collector, model, smart};
 use std::{
@@ -10,75 +11,90 @@ use std::{
     time::Duration,
 };
 
+#[derive(Parser)]
+#[command(
+    name = "ltaskmgr",
+    version,
+    args_conflicts_with_subcommands = true,
+    about = "Rust 控制台任务与系统资源管理器",
+    after_help = "交互模式：Tab / 1–8 / F1–F8 切换页面，? 查看快捷键，q 退出。\n工具页的 S3 浏览器打开后提示输入 EP、AK、SK 和区域；SK 会遮盖。\n复制示例：ltaskmgr s3-cp ./file s3://my-bucket/file\n单次 JSON：ltaskmgr --jsonl --count 1"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+    #[arg(long, default_value_t = 1000, value_parser = parse_interval, help = "刷新间隔（毫秒）：500、1000、2000 或 5000")]
+    interval: u64,
+    #[arg(long, conflicts_with = "jsonl", help = "输出一次资源与硬件文本快照")]
+    snapshot: bool,
+    #[arg(long, help = "逐行输出 JSON 采样")]
+    jsonl: bool,
+    #[arg(long, requires = "jsonl", value_parser = clap::value_parser!(std::num::NonZeroU64), help = "JSONL 输出次数")]
+    count: Option<std::num::NonZeroU64>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    #[command(
+        name = "s3-cp",
+        about = "复制本地文件或 S3 对象",
+        after_help = "源或目标须为 s3://存储桶/对象。使用标准 AWS 凭据配置，无需 AWS CLI。\n示例：ltaskmgr s3-cp ./file s3://my-bucket/file"
+    )]
+    S3Cp(S3CpArgs),
+}
+
+#[derive(Args)]
+struct S3CpArgs {
+    #[arg(help = "源文件或 S3 地址")]
+    source: String,
+    #[arg(help = "目标文件或 S3 地址")]
+    target: String,
+    #[arg(long, help = "递归复制目录或 S3 前缀")]
+    recursive: bool,
+    #[arg(long, help = "S3 签名区域")]
+    region: Option<String>,
+    #[arg(long, help = "AWS 凭据配置名称")]
+    profile: Option<String>,
+    #[arg(long, help = "自定义 S3 端点 URL")]
+    endpoint_url: Option<String>,
+}
+
+fn parse_interval(value: &str) -> Result<u64, String> {
+    let interval = value.parse::<u64>().map_err(|_| "无效刷新间隔")?;
+    if [500, 1000, 2000, 5000].contains(&interval) {
+        Ok(interval)
+    } else {
+        Err("刷新间隔必须为 500、1000、2000 或 5000 毫秒".into())
+    }
+}
+
 fn run() -> Result<(), String> {
-    let initial_args: Vec<String> = std::env::args().skip(1).collect();
-    if initial_args.first().is_some_and(|arg| arg == "s3-cp") {
-        if initial_args.len() == 2 && matches!(initial_args[1].as_str(), "--help" | "-h") {
-            println!(
-                "用法: ltaskmgr s3-cp <源> <目标> [--recursive] [--region 区域] [--profile 名称] [--endpoint-url URL]\n源或目标须为 s3://存储桶/对象；使用标准 AWS 凭据配置，无需 AWS CLI。\n示例: ltaskmgr s3-cp ./file s3://my-bucket/file"
-            );
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            print!("{error}");
             return Ok(());
         }
-        if initial_args.len() < 3 {
-            return Err("s3-cp 需要源和目标；使用 s3-cp --help 查看用法".into());
-        }
-        return tools::s3_copy(&initial_args[1..]);
-    }
-    let mut interval = Duration::from_secs(1);
-    let mut snapshot_only = false;
-    let mut jsonl = false;
-    let mut count = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--help" | "-h" => {
-                println!(
-                    "S3 复制: ltaskmgr s3-cp <源> <目标> [--recursive] [--region 区域] [--profile 名称] [--endpoint-url URL]\nS3 浏览器: 工具页中的 S3 文件浏览器。\n"
-                );
-                println!(
-                    "LTaskMgr — Rust 控制台任务管理器\n\n用法: ltaskmgr [--interval 500|1000|2000|5000] [--snapshot | --jsonl [--count N]]\n\nTab / 1–8 / F1–F8 切换进程、系统资源、传感器、网卡、硬盘、系统信息、总线和工具页面，? 查看快捷键，q 退出。\n工具：本机 SMB、ZFS、Btrfs、MD RAID（缺少依赖时隐藏），以及 NTP 查询与确认校时、WOL 网络唤醒、磁盘循环写入测试、空项目初始化和独立的 Node.js/Python/Rust 环境安装工具、Velopack VPK 安装工具。Linux/macOS 提供动态 Kernel dmesg 日志。Windows 系统工具提供 WSL2、远程桌面和逐项或批量确认的可选应用卸载；WSL/RDP 权限不足时按需弹出 UAC helper。远程桌面证书工具支持预览并设置 PFX 或 PEM 证书，设置需管理员权限。Windows 许可工具通过 slmgr.vbs 查看许可、设置 KMS 主机和产品密钥并激活。\n--snapshot 采样后输出系统资源与硬件信息报告，适合非交互终端。\n--jsonl 持续输出 JSON Lines，每次采集一行；--count N 输出 N 次后退出。"
-                );
-                return Ok(());
-            }
-            "--version" | "-V" => {
-                println!("ltaskmgr {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
-            }
-            "--snapshot" => snapshot_only = true,
-            "--jsonl" => jsonl = true,
-            "--count" => {
-                let value = args
-                    .next()
-                    .ok_or("--count 缺少次数")?
-                    .parse::<u64>()
-                    .map_err(|_| "无效采集次数")?;
-                if value == 0 {
-                    return Err("采集次数必须大于 0".into());
-                }
-                count = Some(value);
-            }
-            "--interval" => {
-                let value = args
-                    .next()
-                    .ok_or("--interval 缺少毫秒数")?
-                    .parse::<u64>()
-                    .map_err(|_| "无效刷新间隔")?;
-                if ![500, 1000, 2000, 5000].contains(&value) {
-                    return Err("刷新间隔必须为 500、1000、2000 或 5000 毫秒".into());
-                }
-                interval = Duration::from_millis(value);
-            }
-            _ => return Err(format!("未知参数: {arg}，使用 --help 查看帮助")),
-        }
-    }
-    if count.is_some() && !jsonl {
-        return Err("--count 只能与 --jsonl 一起使用".into());
-    }
-    if jsonl && snapshot_only {
-        return Err(
-            "--jsonl 与 --snapshot 不能同时使用；单次 JSON 请使用 --jsonl --count 1".into(),
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Some(Commands::S3Cp(args)) = cli.command {
+        return tools::s3_copy(
+            &args.source,
+            &args.target,
+            args.recursive,
+            args.region.as_deref(),
+            args.profile.as_deref(),
+            args.endpoint_url.as_deref(),
         );
     }
+    let interval = Duration::from_millis(cli.interval);
+    let snapshot_only = cli.snapshot;
+    let jsonl = cli.jsonl;
+    let count = cli.count.map(std::num::NonZeroU64::get);
     if jsonl {
         let mut monitor = ltaskmgr_monitor::Monitor::new(interval)?;
         let mut stdout = io::stdout().lock();

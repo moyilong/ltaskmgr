@@ -13,8 +13,15 @@ mod vpk;
 mod windows_tools;
 mod wol;
 
-pub fn s3_copy(args: &[String]) -> Result<(), String> {
-    s3::copy(args)
+pub fn s3_copy(
+    source: &str,
+    target: &str,
+    recursive: bool,
+    region: Option<&str>,
+    profile: Option<&str>,
+    endpoint: Option<&str>,
+) -> Result<(), String> {
+    s3::copy(source, target, recursive, region, profile, endpoint)
 }
 
 use crate::{
@@ -337,6 +344,7 @@ impl Tools {
         let s3_bucket = self.s3.bucket.clone();
         let s3_prefix = self.s3.prefix.clone();
         let s3_token = self.s3.page_token.clone();
+        let s3_connection = self.s3.connection();
         if kind != Kind::Ntp {
             self.started = Some((kind, Instant::now()));
         } else {
@@ -367,8 +375,14 @@ impl Tools {
                     Err("请选择安装操作".into())
                 }
                 Kind::Vpk => Err("请选择 VPK 安装操作".into()),
-                Kind::S3 => s3::list(&s3_bucket, &s3_prefix, s3_token.as_deref(), &cancelled)
-                    .map(|(items, token)| ResultData::S3(items, token)),
+                Kind::S3 => s3::list(
+                    s3_connection,
+                    &s3_bucket,
+                    &s3_prefix,
+                    s3_token.as_deref(),
+                    &cancelled,
+                )
+                .map(|(items, token)| ResultData::S3(items, token)),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
                         mode: rdp_cert::Mode::Query,
@@ -680,6 +694,7 @@ impl Tools {
                 s3::Input::Handled => true,
                 s3::Input::Unhandled => false,
                 s3::Input::Back => {
+                    self.s3.close();
                     self.page = None;
                     true
                 }
@@ -951,9 +966,7 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind.auto_refresh()
-                        || matches!(kind, Kind::Windows | Kind::RdpCert | Kind::S3)
-                    {
+                    if kind.auto_refresh() || matches!(kind, Kind::Windows | Kind::RdpCert) {
                         self.refresh(kind);
                     }
                 }

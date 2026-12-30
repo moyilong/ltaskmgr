@@ -27,6 +27,34 @@ fn help_and_invalid_args_do_not_enter_raw_mode() {
 }
 
 #[test]
+fn s3_copy_help_lists_native_options_without_contacting_s3() {
+    let help = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))
+        .args(["s3-cp", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    for item in [
+        "--recursive",
+        "--region",
+        "--profile",
+        "--endpoint-url",
+        "<SOURCE>",
+        "<TARGET>",
+    ] {
+        assert!(text.contains(item), "missing {item}");
+    }
+    assert!(text.contains("无需 AWS CLI"));
+    assert!(help.stderr.is_empty());
+    let invalid = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))
+        .args(["s3-cp", "file"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+}
+
+#[test]
 fn jsonl_stream_has_one_complete_snapshot_per_line() {
     let output = Command::new(env!("CARGO_BIN_EXE_ltaskmgr"))
         .args(["--jsonl", "--interval", "500", "--count", "2"])
