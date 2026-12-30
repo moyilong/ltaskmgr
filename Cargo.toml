@@ -18,6 +18,9 @@ crate-type = ["rlib", "cdylib"]
 sysinfo = "=0.40.5"
 unicode-width = "0.2"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+aws-config = "=1.15.0"
+aws-sdk-s3 = "=1.167.0"
+tokio = { version = "1.55", features = ["rt", "fs", "io-util"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -150,7 +150,7 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 
 ## 可选工具
 
-安装并配置 AWS CLI 后，可在工具页浏览 S3 存储桶与对象。复制使用 `ltaskmgr s3-cp <源> <目标> [AWS s3 cp 选项]`，例如 `ltaskmgr s3-cp ./file s3://my-bucket/file`；目录复制可加 `--recursive`。浏览器只读，复制命令须明确执行。详见 [工具说明](docs/tools.md)。
+配置标准 AWS 凭据与区域后，可在工具页浏览 S3 存储桶与对象，无需 AWS CLI。复制使用 `ltaskmgr s3-cp <源> <目标>`，例如 `ltaskmgr s3-cp ./file s3://my-bucket/file`；目录复制加 `--recursive`，还支持 `--region`、`--profile` 与 `--endpoint-url`。浏览器只读，复制命令须明确执行。详见 [工具说明](docs/tools.md)。
 
 WOL 工具使用原生 UDP，兼容 Linux、Windows、macOS，无外部依赖。填写目标网卡 MAC（冒号、短横线或连续 12 位十六进制），默认目标 `255.255.255.255:9`；可改为子网广播地址，并指定本机网卡 IPv4。`Enter` 保存字段，`s` 才发送一次 Magic Packet，打开页面和刷新不会发送。成功提示只表示数据包已发出，不能确认设备已经开机；目标设备需要启用固件/网卡 WOL，广播需能到达目标网络。
 

@@ -144,7 +144,6 @@ pub struct Tools {
     install_forms: [runtime_install::Form; 3],
     vpk_path: Option<std::path::PathBuf>,
     vpk: vpk::Form,
-    s3_path: Option<std::path::PathBuf>,
     s3: s3::Browser,
 }
 
@@ -219,14 +218,11 @@ impl Tools {
                 description: "通过 .NET 全局工具安装 VPK",
             });
         }
-        tools.s3_path = s3::detect();
-        if tools.s3_path.is_some() {
-            tools.entries.push(Entry {
-                kind: Kind::S3,
-                title: "S3 文件浏览器",
-                description: "浏览 AWS CLI 已授权的存储桶与对象",
-            });
-        }
+        tools.entries.push(Entry {
+            kind: Kind::S3,
+            title: "S3 文件浏览器",
+            description: "浏览已授权的 S3 存储桶与对象",
+        });
         tools
     }
 
@@ -313,7 +309,6 @@ impl Tools {
             ],
             vpk_path: None,
             vpk: vpk::Form::new(),
-            s3_path: None,
             s3: s3::Browser::default(),
         }
     }
@@ -339,7 +334,6 @@ impl Tools {
         };
         let server = self.server.clone();
         let dmesg_path = self.dmesg_path.clone();
-        let s3_path = self.s3_path.clone();
         let s3_bucket = self.s3.bucket.clone();
         let s3_prefix = self.s3.prefix.clone();
         let s3_token = self.s3.page_token.clone();
@@ -373,17 +367,7 @@ impl Tools {
                     Err("请选择安装操作".into())
                 }
                 Kind::Vpk => Err("请选择 VPK 安装操作".into()),
-                Kind::S3 => s3_path
-                    .ok_or("找不到 AWS CLI".to_string())
-                    .and_then(|path| {
-                        s3::list(
-                            &path,
-                            &s3_bucket,
-                            &s3_prefix,
-                            s3_token.as_deref(),
-                            &cancelled,
-                        )
-                    })
+                Kind::S3 => s3::list(&s3_bucket, &s3_prefix, s3_token.as_deref(), &cancelled)
                     .map(|(items, token)| ResultData::S3(items, token)),
                 Kind::RdpCert => rdp_cert::run(
                     &rdp_cert::Request {
