@@ -15,6 +15,8 @@ pub enum Mode {
 }
 
 #[derive(Clone)]
+// The form is shared across platforms; only the Windows backend consumes these fields.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Request {
     pub mode: Mode,
     pub format: &'static str,
@@ -147,6 +149,7 @@ pub fn run(request: &Request, stop: &AtomicBool) -> Result<Outcome, String> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn parse(output: &str) -> Result<Outcome, String> {
     let value: serde_json::Value =
         serde_json::from_str(output.trim_start_matches('\u{feff}').trim())
