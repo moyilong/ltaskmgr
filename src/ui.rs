@@ -143,6 +143,50 @@ fn disk_display_order(disks: &[Disk]) -> Vec<(usize, &'static str)> {
     order
 }
 
+fn disk_is_partition(disk: &Disk, disks: &[Disk]) -> bool {
+    nvme_parent_name(&disk.name).is_some()
+        || disks.iter().any(|parent| {
+            let Some(suffix) = disk.name.strip_prefix(&parent.name) else {
+                return false;
+            };
+            let suffix = suffix.strip_prefix('p').unwrap_or(suffix);
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn smart_matches_disk(smart_path: &str, disk_name: &str) -> bool {
+    if smart_path == disk_name {
+        return true;
+    }
+    smart_path.starts_with("/dev/nvme")
+        && disk_name
+            .strip_prefix(smart_path)
+            .and_then(|suffix| suffix.strip_prefix('n'))
+            .is_some_and(|namespace| {
+                !namespace.is_empty() && namespace.bytes().all(|byte| byte.is_ascii_digit())
+            })
+}
+
+fn disk_choices(data: &Snapshot) -> Vec<String> {
+    let mut choices: Vec<_> = data
+        .disks
+        .iter()
+        .filter(|disk| !disk_is_partition(disk, &data.disks))
+        .map(|disk| disk.name.clone())
+        .collect();
+    for smart in &data.smart.devices {
+        if !data
+            .disks
+            .iter()
+            .any(|disk| smart_matches_disk(&smart.path, &disk.name))
+            && !choices.contains(&smart.path)
+        {
+            choices.push(smart.path.clone());
+        }
+    }
+    choices
+}
+
 pub fn fit(text: &str, width: usize) -> String {
     let mut output = String::new();
     let mut used = 0;
@@ -473,6 +517,9 @@ pub struct App {
     pub sensor_scroll: usize,
     pub network_scroll: usize,
     pub disk_scroll: usize,
+    disk_selected: Option<String>,
+    disk_detail: Option<String>,
+    disk_focus_pending: bool,
     pub system_scroll: usize,
     pub bus_scroll: usize,
     tools: crate::tools::Tools,
@@ -795,6 +842,9 @@ impl App {
             sensor_scroll: 0,
             network_scroll: 0,
             disk_scroll: 0,
+            disk_selected: None,
+            disk_detail: None,
+            disk_focus_pending: false,
             system_scroll: 0,
             bus_scroll: 0,
             tools: crate::tools::Tools::new(),
@@ -819,6 +869,7 @@ impl App {
         self.history.update(&snapshot);
         self.snapshot = Some(snapshot);
         self.reconcile_selection();
+        self.reconcile_disk_selection();
         if let Some(data) = &self.snapshot {
             self.bus_collapsed
                 .retain(|id| data.buses.devices.iter().any(|d| &d.id == id));
@@ -868,6 +919,61 @@ impl App {
         {
             self.selected = rows.first().map(|p| p.identity.clone());
         }
+    }
+    fn reconcile_disk_selection(&mut self) {
+        let choices = self.snapshot.as_ref().map(disk_choices).unwrap_or_default();
+        if !self
+            .disk_selected
+            .as_ref()
+            .is_some_and(|selected| choices.contains(selected))
+        {
+            self.disk_selected = choices.first().cloned();
+            self.disk_focus_pending = true;
+        }
+        if self
+            .disk_detail
+            .as_ref()
+            .is_some_and(|detail| !choices.contains(detail))
+        {
+            self.disk_detail = None;
+            self.disk_scroll = 0;
+        }
+    }
+    fn disk_input(&mut self, key: Key) -> bool {
+        if self.disk_detail.is_some() {
+            if matches!(key, Key::Escape | Key::Backspace | Key::Enter) {
+                self.disk_detail = None;
+                self.disk_scroll = 0;
+                self.disk_focus_pending = true;
+                return true;
+            }
+            return false;
+        }
+        let choices = self.snapshot.as_ref().map(disk_choices).unwrap_or_default();
+        let index = choices
+            .iter()
+            .position(|name| Some(name) == self.disk_selected.as_ref())
+            .unwrap_or(0);
+        match key {
+            Key::Up | Key::Char('j') | Key::Down | Key::Char('l') | Key::Home | Key::End => {
+                let next = match key {
+                    Key::Up | Key::Char('j') => index.saturating_sub(1),
+                    Key::Down | Key::Char('l') => (index + 1).min(choices.len().saturating_sub(1)),
+                    Key::Home => 0,
+                    _ => choices.len().saturating_sub(1),
+                };
+                self.disk_selected = choices.get(next).cloned();
+                self.disk_focus_pending = true;
+            }
+            Key::Enter => {
+                if let Some(selected) = &self.disk_selected {
+                    self.disk_detail = Some(selected.clone());
+                    self.disk_scroll = 0;
+                }
+            }
+            _ => return false,
+        }
+        true
     }
     fn page_scroll(&mut self) -> &mut usize {
         match self.tab {
@@ -1158,6 +1264,9 @@ impl App {
         if self.tab == 6 && self.bus_input(key, width, height) {
             return Effect::None;
         }
+        if self.tab == 4 && self.disk_input(key) {
+            return Effect::None;
+        }
         let page = height
             .saturating_sub(if self.tab == 0 { 10 } else { 6 })
             .max(1) as isize;
@@ -1240,14 +1349,7 @@ impl App {
                     self.resource_scroll = *offset;
                 }
             }
-            Key::Char(c @ ('d' | 'h')) if self.tab == 4 => {
-                let (_, anchors) = self.disks(width);
-                self.disk_scroll = anchors
-                    .iter()
-                    .find(|(key, _)| *key == c)
-                    .map(|(_, offset)| *offset)
-                    .unwrap_or(0);
-            }
+            Key::Char('d') if self.tab == 4 => self.disk_scroll = 0,
             _ => {}
         }
         Effect::None
@@ -1526,94 +1628,135 @@ impl App {
             .unwrap_or(0)
             .max("序列号".width())
             .max("无法纠正坏块数量".width());
-        if !data.smart.devices.is_empty() {
-            sections.push((rows.len(), "坏块与寿命 · SMART 摘要"));
-            for disk in &data.smart.devices {
+        if self.disk_detail.is_none() {
+            anchors.push(('d', rows.len()));
+            sections.push((rows.len(), "磁盘 · 容量与 I/O"));
+            if data.disks.is_empty() {
+                rows.push(line("未发现可读取的磁盘设备", Style::Muted));
+            }
+            for (disk_index, branch) in disk_display_order(&data.disks) {
+                let disk = &data.disks[disk_index];
+                let detail_indent = if branch.is_empty() { "" } else { "    " };
                 rows.push(line(
-                    format!("{} · {}", disk.model, disk.path),
-                    Style::Purple,
+                    if disk.mount.is_empty() {
+                        format!("{branch}{}", disk.name)
+                    } else {
+                        format!("{branch}{} → {}", disk.name, disk.mount)
+                    },
+                    if self.disk_selected.as_deref() == Some(&disk.name) {
+                        Style::Selected
+                    } else {
+                        Style::Purple
+                    },
                 ));
-                for alert in smart_alerts(disk) {
-                    rows.push(line(format!("⚠ {alert}"), Style::Critical));
+                if let Some(capacity) = disk.capacity {
+                    rows.push(line(
+                        format!("{detail_indent}设备容量 {}", bytes(capacity as f64)),
+                        Style::Normal,
+                    ));
                 }
-                rows.extend(smart_reliability_rows(disk, label_width, width));
-                rows.push(line("", Style::Normal));
-            }
-        }
-        anchors.push(('d', rows.len()));
-        sections.push((rows.len(), "磁盘 · 容量与 I/O"));
-        if data.disks.is_empty() {
-            rows.push(line("未发现可读取的磁盘设备", Style::Muted));
-        }
-        for (disk_index, branch) in disk_display_order(&data.disks) {
-            let disk = &data.disks[disk_index];
-            let detail_indent = if branch.is_empty() { "" } else { "    " };
-            rows.push(line(
-                if disk.mount.is_empty() {
-                    format!("{branch}{}", disk.name)
-                } else {
-                    format!("{branch}{} → {}", disk.name, disk.mount)
-                },
-                Style::Purple,
-            ));
-            if let Some(capacity) = disk.capacity {
-                rows.push(line(
-                    format!("{detail_indent}设备容量 {}", bytes(capacity as f64)),
-                    Style::Normal,
-                ));
-            }
-            if let Some((total, free)) = disk.filesystem {
-                let used = percent(total.saturating_sub(free), total);
+                if let Some((total, free)) = disk.filesystem {
+                    let used = percent(total.saturating_sub(free), total);
+                    rows.push(line(
+                        format!(
+                            "{detail_indent}文件系统已用 {used:.1}% {}  可用 {} / {}",
+                            bar(used, 24),
+                            bytes(free as f64),
+                            bytes(total as f64)
+                        ),
+                        Style::Normal,
+                    ));
+                } else if !disk.mount.is_empty() {
+                    rows.push(line(
+                        format!("{detail_indent}文件系统容量 N/A"),
+                        Style::Muted,
+                    ));
+                }
                 rows.push(line(
                     format!(
-                        "{detail_indent}文件系统已用 {used:.1}% {}  可用 {} / {}",
-                        bar(used, 24),
-                        bytes(free as f64),
-                        bytes(total as f64)
+                        "{detail_indent}读 {}  写 {}   {}",
+                        speed(disk.read),
+                        speed(disk.write),
+                        disk.busy
+                            .map(|v| format!("活动 {v:.1}% / 空闲 {:.1}%", 100.0 - v))
+                            .unwrap_or_else(|| "活动率 N/A".into())
                     ),
-                    Style::Normal,
-                ));
-            } else if !disk.mount.is_empty() {
-                rows.push(line(
-                    format!("{detail_indent}文件系统容量 N/A"),
                     Style::Muted,
                 ));
+                let points = self.history.buckets(
+                    &format!("disk:{}", disk.id),
+                    data.at,
+                    width.saturating_sub(detail_indent.len()),
+                );
+                let max = points.iter().flatten().copied().fold(1024.0, f64::max);
+                for text in chart(&points, max, 3) {
+                    rows.push(line(format!("{detail_indent}{text}"), Style::Accent));
+                }
+                rows.push(line(
+                    format!("{detail_indent}读写合计 · 图纵轴 0–{}/s", bytes(max)),
+                    Style::Muted,
+                ));
+                if !disk_is_partition(disk, &data.disks) {
+                    for smart in data
+                        .smart
+                        .devices
+                        .iter()
+                        .filter(|smart| smart_matches_disk(&smart.path, &disk.name))
+                    {
+                        rows.push(line(
+                            format!("{detail_indent}坏块与寿命 · SMART 摘要"),
+                            Style::Header,
+                        ));
+                        for alert in smart_alerts(smart) {
+                            rows.push(line(format!("{detail_indent}⚠ {alert}"), Style::Critical));
+                        }
+                        rows.extend(
+                            smart_reliability_rows(
+                                smart,
+                                label_width,
+                                width.saturating_sub(detail_indent.len()),
+                            )
+                            .into_iter()
+                            .map(|row| line(format!("{detail_indent}{}", row.text), row.style)),
+                        );
+                    }
+                }
             }
-            rows.push(line(
-                format!(
-                    "{detail_indent}读 {}  写 {}   {}",
-                    speed(disk.read),
-                    speed(disk.write),
-                    disk.busy
-                        .map(|v| format!("活动 {v:.1}% / 空闲 {:.1}%", 100.0 - v))
-                        .unwrap_or_else(|| "活动率 N/A".into())
-                ),
-                Style::Muted,
-            ));
-            let points = self.history.buckets(
-                &format!("disk:{}", disk.id),
-                data.at,
-                width.saturating_sub(detail_indent.len()),
-            );
-            let max = points.iter().flatten().copied().fold(1024.0, f64::max);
-            for text in chart(&points, max, 3) {
-                rows.push(line(format!("{detail_indent}{text}"), Style::Accent));
+            for smart in &data.smart.devices {
+                if !data
+                    .disks
+                    .iter()
+                    .any(|disk| smart_matches_disk(&smart.path, &disk.name))
+                {
+                    rows.push(line(
+                        format!("SMART 设备 · {} · {}", smart.model, smart.path),
+                        if self.disk_selected.as_deref() == Some(&smart.path) {
+                            Style::Selected
+                        } else {
+                            Style::Purple
+                        },
+                    ));
+                }
             }
-            rows.push(line(
-                format!("{detail_indent}读写合计 · 图纵轴 0–{}/s", bytes(max)),
-                Style::Muted,
-            ));
+            rows.push(line("", Style::Normal));
+            return frame_resources(rows, sections, anchors, outer_width);
         }
-        rows.push(line("", Style::Normal));
-        anchors.push(('h', rows.len()));
-        sections.push((rows.len(), "SMART · 物理磁盘    R 刷新"));
+        let selected = self.disk_detail.as_deref().unwrap_or_default();
+        sections.push((rows.len(), "SMART · 物理磁盘详情"));
         if data.smart.loading {
             rows.push(line("正在读取 SMART…", Style::Muted));
         }
         if let Some(message) = &data.smart.message {
             rows.push(line(message, Style::Warning));
         }
-        for disk in &data.smart.devices {
+        let mut matched = false;
+        for disk in data
+            .smart
+            .devices
+            .iter()
+            .filter(|disk| smart_matches_disk(&disk.path, selected) || disk.path == selected)
+        {
+            matched = true;
             let status_style = match disk.health {
                 crate::smart::Health::Passed => Style::Accent,
                 crate::smart::Health::Unknown => Style::Muted,
@@ -1695,6 +1838,9 @@ impl App {
                 }
             }
             rows.push(line("", Style::Normal));
+        }
+        if !matched && !data.smart.loading {
+            rows.push(line("该磁盘没有可用的 SMART 详细信息", Style::Muted));
         }
         let notes: Vec<_> = data
             .notes
@@ -2152,7 +2298,10 @@ impl App {
                     "3 传感器 / 4 网卡 / 5 硬盘 / 6 系统信息 / 7 总线 / 8 工具",
                     Style::Normal,
                 ),
-                line("硬盘: d 容量与 I/O / h SMART / R 刷新 SMART", Style::Normal),
+                line(
+                    "硬盘: ↑↓选择整盘 / Enter查看 SMART / Esc返回 / R刷新",
+                    Style::Normal,
+                ),
                 line(
                     "总线: ↑↓选择 ←折叠/父节点 →展开 Enter切换 /搜索",
                     Style::Normal,
@@ -2189,12 +2338,28 @@ impl App {
             let body = panel("总线 · 设备树", &view.rows, width);
             self.bus_scroll = self.bus_scroll.min(body.len().saturating_sub(body_height));
             rows.extend(body.into_iter().skip(self.bus_scroll).take(body_height));
+        } else if self.tab == 4 {
+            let body = self.disks(width).0;
+            if self.disk_focus_pending && self.disk_detail.is_none() {
+                if let Some(row) = body
+                    .iter()
+                    .position(|row| matches!(row.style, Style::Selected))
+                {
+                    if row < self.disk_scroll {
+                        self.disk_scroll = row;
+                    } else if row >= self.disk_scroll + body_height {
+                        self.disk_scroll = row.saturating_sub(body_height / 3);
+                    }
+                }
+                self.disk_focus_pending = false;
+            }
+            self.disk_scroll = self.disk_scroll.min(body.len().saturating_sub(body_height));
+            rows.extend(body.into_iter().skip(self.disk_scroll).take(body_height));
         } else if self.tab != 0 {
             let body = match self.tab {
                 1 => self.resources(width).0,
                 2 => self.sensors(width),
                 3 => self.networks(width),
-                4 => self.disks(width).0,
                 _ => self.system_info(width),
             };
             let scroll = self.page_scroll();
@@ -2316,7 +2481,10 @@ impl App {
                 match self.tab {
                     0 => "/搜索 c/m/n/i排序 o反转 t结束 k强杀 p暂停 r恢复 | ?帮助 q退出",
                     1 => "↑↓滚动 c/m/g跳转 Tab切换页面 | ?帮助 q退出",
-                    4 => "↑↓滚动 d磁盘 h SMART R刷新SMART | ?帮助 q退出",
+                    4 if self.disk_detail.is_some() => {
+                        "↑↓滚动 Esc返回磁盘列表 R刷新SMART | ?帮助 q退出"
+                    }
+                    4 => "↑↓选择整盘 Enter查看SMART PgUp/PgDn滚动 R刷新 | ?帮助 q退出",
                     6 => "↑↓选择 ←→折叠展开 /搜索 a全部 p PCI/PCIe u USB c收起 e展开",
                     7 => self.tools.footer(),
                     _ => "↑↓滚动 PgUp/PgDn翻页 Home/End首尾 | ?帮助 q退出",
@@ -2411,7 +2579,7 @@ mod tests {
     }
 
     #[test]
-    fn disk_page_puts_smart_summary_before_io() {
+    fn disk_page_puts_smart_summary_below_its_chart_and_opens_detail_on_enter() {
         let mut app = App::new(Duration::from_secs(1));
         app.update(Snapshot {
             at: std::time::Instant::now(),
@@ -2453,17 +2621,105 @@ mod tests {
             .iter()
             .position(|row| row.text.contains("坏块与寿命"))
             .unwrap();
-        let io = rows
+        let chart = rows
             .iter()
-            .position(|row| row.text.contains("磁盘 · 容量与 I/O"))
+            .position(|row| row.text.contains("读写合计 · 图纵轴"))
             .unwrap();
-        assert!(summary < io);
+        assert!(summary > chart);
         assert!(
-            rows[..io]
+            rows[summary..]
                 .iter()
                 .any(|row| row.text.contains("纠正坏块数量"))
         );
-        assert!(rows[..io].iter().any(|row| row.text.contains("温度过高")));
+        assert!(
+            rows[summary..]
+                .iter()
+                .any(|row| row.text.contains("温度过高"))
+        );
+        assert!(!rows.iter().any(|row| row.text.contains("物理磁盘详情")));
+        app.input(Key::Char('5'), 80, 30);
+        app.input(Key::Enter, 80, 30);
+        let detail = app.disks(80).0;
+        assert!(detail.iter().any(|row| row.text.contains("物理磁盘详情")));
+        assert!(detail.iter().any(|row| row.text.contains("健康")));
+        app.input(Key::Escape, 80, 30);
+        assert!(app.disk_detail.is_none());
+    }
+
+    #[test]
+    fn nvme_controller_alert_appears_only_under_whole_disk() {
+        let mut app = App::new(Duration::from_secs(1));
+        app.update(Snapshot {
+            at: std::time::Instant::now(),
+            cpu: 0.0,
+            cores: vec![],
+            cpu_info: Default::default(),
+            memory_modules: vec![],
+            memory_used: 0,
+            memory_total: 0,
+            swap_used: 0,
+            swap_total: 0,
+            networks: vec![],
+            processes: vec![],
+            disks: ["/dev/nvme1n1", "/dev/nvme1n1p1", "/dev/nvme2n1"]
+                .map(|name| Disk {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .into(),
+            smart: crate::smart::State {
+                devices: vec![crate::smart::Device {
+                    path: "/dev/nvme1".into(),
+                    model: "test".into(),
+                    serial: String::new(),
+                    protocol: "NVMe".into(),
+                    health: crate::smart::Health::Unknown,
+                    values: vec![("温度".into(), "65 °C".into())],
+                    attributes: vec![],
+                    error: None,
+                }],
+                ..Default::default()
+            },
+            gpus: vec![],
+            sensors: vec![],
+            notes: vec![],
+            tpm: Default::default(),
+            buses: Default::default(),
+        });
+        let rows = app.disks(80).0;
+        let whole = rows
+            .iter()
+            .position(|row| row.text.contains("/dev/nvme1n1") && !row.text.contains('p'))
+            .unwrap();
+        let partition = rows
+            .iter()
+            .position(|row| row.text.contains("/dev/nvme1n1p1"))
+            .unwrap();
+        let next = rows
+            .iter()
+            .position(|row| row.text.contains("/dev/nvme2n1"))
+            .unwrap();
+        let alert = rows
+            .iter()
+            .position(|row| row.text.contains("温度过高"))
+            .unwrap();
+        assert!(whole < alert && alert < partition && partition < next);
+        assert!(
+            !rows[partition..next]
+                .iter()
+                .any(|row| row.text.contains("坏块与寿命") || row.text.contains("温度过高"))
+        );
+        app.input(Key::Char('5'), 80, 30);
+        assert_eq!(app.disk_selected.as_deref(), Some("/dev/nvme1n1"));
+        app.input(Key::Down, 80, 30);
+        assert_eq!(app.disk_selected.as_deref(), Some("/dev/nvme2n1"));
+        app.input(Key::Enter, 80, 30);
+        assert!(
+            !app.disks(80)
+                .0
+                .iter()
+                .any(|row| row.text.contains("温度过高"))
+        );
     }
 
     #[test]
