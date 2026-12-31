@@ -141,7 +141,7 @@ fn number(text: &str, prefix: &str, suffix: &str) -> Option<f64> {
 fn read(path: &PathBuf) -> Report {
     let mut report = Report::default();
     let mut queries: Vec<Vec<&str>> = vec![
-        vec!["commands"],
+        // vec!["commands"],
         vec!["version"],
         vec!["get_throttled"],
         vec!["measure_temp"],
