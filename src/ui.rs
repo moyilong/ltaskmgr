@@ -66,20 +66,22 @@ pub enum Style {
     Warning,
     Critical,
     Time { start: usize, len: usize },
+    Tabs { start: usize, len: usize },
     Process { color: ProcessColor, selected: bool },
 }
 impl Style {
     fn ansi(self) -> &'static str {
         match self {
-            Self::Normal => "\x1b[0;37m",
-            Self::Muted => "\x1b[0;90m",
-            Self::Accent => "\x1b[0;96m",
+            Self::Normal => "\x1b[0;97m",
+            Self::Muted => "\x1b[0;97m",
+            Self::Accent => "\x1b[0;97m",
             Self::Purple => "\x1b[0;95m",
             Self::Header => "\x1b[1;96m",
             Self::Selected => "\x1b[30;106m",
             Self::Warning => "\x1b[0;93m",
             Self::Critical => "\x1b[1;97;41m",
-            Self::Time { .. } => "\x1b[0;37m",
+            Self::Time { .. } => "\x1b[0;97m",
+            Self::Tabs { .. } => "\x1b[0;97;40m",
             Self::Process { color, selected } => color.ansi(selected),
         }
     }
@@ -158,20 +160,26 @@ pub fn fit(text: &str, width: usize) -> String {
 
 fn styled_text(row: &Line, width: usize) -> String {
     let fitted = fit(&row.text, width);
-    if let Style::Time { start, len } = row.style {
-        let mut output = String::from(Style::Normal.ansi());
+    if let Style::Time { start, len } | Style::Tabs { start, len } = row.style {
+        let mut output = String::new();
         let end = start.saturating_add(len);
+        let (base, highlight) = if matches!(row.style, Style::Tabs { .. }) {
+            ("\x1b[0;97;40m", "\x1b[0;30;107m")
+        } else {
+            (Style::Normal.ansi(), Style::Warning.ansi())
+        };
+        output.push_str(base);
         for (index, character) in fitted.chars().enumerate() {
             if index == start {
-                output.push_str(Style::Warning.ansi());
+                output.push_str(highlight);
             }
             if index == end {
-                output.push_str(Style::Normal.ansi());
+                output.push_str(base);
             }
             output.push(character);
         }
         if end >= fitted.chars().count() {
-            output.push_str(Style::Normal.ansi());
+            output.push_str(base);
         }
         output
     } else {
@@ -1963,12 +1971,21 @@ impl App {
         for note in data
             .notes
             .iter()
-            .filter(|note| note.starts_with("温度传感器:"))
+            .filter(|note| note.starts_with("温度传感器:") || note.starts_with("树莓派:"))
         {
-            rows.push(line(note, Style::Warning));
+            wrapped_rows(
+                note,
+                width,
+                if note.contains("查询失败") || note.contains("超时") {
+                    Style::Warning
+                } else {
+                    Style::Normal
+                },
+                &mut rows,
+            );
         }
         panel(
-            "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇",
+            "传感器 · 温度 / 电压 / 电流 / 功率 / 风扇 / 频率",
             &rows,
             outer_width,
         )
@@ -1981,6 +1998,46 @@ impl App {
                 Style::Warning,
             )];
         }
+        let tab_titles = if width < 80 {
+            [
+                "进程",
+                "资源",
+                "传感器",
+                "网卡",
+                "硬盘",
+                "系统",
+                "总线",
+                "工具",
+            ]
+        } else {
+            [
+                "进程管理",
+                "系统资源",
+                "传感器",
+                "网卡",
+                "硬盘",
+                "系统信息",
+                "总线",
+                "工具",
+            ]
+        };
+        let separator = if width < 100 { " " } else { "  " };
+        let tabs = tab_titles
+            .iter()
+            .enumerate()
+            .map(|(index, title)| {
+                if width < 80 {
+                    format!("{}{title}", index + 1)
+                } else {
+                    format!("{} {title}", index + 1)
+                }
+            })
+            .collect::<Vec<_>>();
+        let tab_start = tabs
+            .iter()
+            .take(self.tab)
+            .map(|title| title.chars().count() + separator.chars().count())
+            .sum();
         let mut rows = vec![
             line(
                 format!(
@@ -1991,46 +2048,11 @@ impl App {
                 Style::Header,
             ),
             line(
-                (if width < 80 {
-                    [
-                        "进程",
-                        "资源",
-                        "传感器",
-                        "网卡",
-                        "硬盘",
-                        "系统",
-                        "总线",
-                        "工具",
-                    ]
-                } else {
-                    [
-                        "进程管理",
-                        "系统资源",
-                        "传感器",
-                        "网卡",
-                        "硬盘",
-                        "系统信息",
-                        "总线",
-                        "工具",
-                    ]
-                })
-                .iter()
-                .enumerate()
-                .map(|(index, title)| {
-                    let title = if width < 80 {
-                        format!("{}{title}", index + 1)
-                    } else {
-                        format!("{} {title}", index + 1)
-                    };
-                    if self.tab == index {
-                        format!("[{title}]")
-                    } else {
-                        title
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(if width < 100 { " " } else { "  " }),
-                Style::Accent,
+                tabs.join(separator),
+                Style::Tabs {
+                    start: tab_start,
+                    len: tabs[self.tab].chars().count(),
+                },
             ),
             line("", Style::Normal),
         ];
@@ -2417,7 +2439,14 @@ mod tests {
         let content = [line("[12.3] message", Style::Time { start: 0, len: 6 })];
         let row = &panel("日志", &content, 30)[1];
         let rendered = styled_text(row, 30);
-        assert!(rendered.contains("\x1b[0;93m[12.3]\x1b[0;37m message"));
+        assert!(rendered.contains("\x1b[0;93m[12.3]\x1b[0;97m message"));
+    }
+
+    #[test]
+    fn tab_selection_uses_black_on_white() {
+        let row = line("1 进程  2 资源", Style::Tabs { start: 6, len: 4 });
+        let rendered = styled_text(&row, 20);
+        assert!(rendered.contains("\x1b[0;97;40m1 进程  \x1b[0;30;107m2 资源"));
     }
 
     #[test]

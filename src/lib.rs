@@ -17,6 +17,7 @@ mod oui;
 pub mod smart;
 // #[path = "tools/tpm.rs"]
 pub mod tpm;
+mod vcgencmd;
 
 use std::time::{Duration, Instant};
 
