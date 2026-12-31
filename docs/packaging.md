@@ -29,6 +29,8 @@
 
 ## 安装脚本
 
+从当前源码构建并安装 CLI 到 `/usr/local/bin`：在仓库根目录运行 `sudo make install`。Makefile 使用 `cargo install --path . --locked --bin ltaskmgr --root /usr/local --force`，不依赖已有的 `target/release/ltaskmgr`。可用 `make install PREFIX="$HOME/.local"` 安装到用户目录。此方式不安装监控动态库或 C 头文件。
+
 仓库提供 `scripts/install.sh`（Linux/macOS）和 `scripts/install.ps1`（Windows）。默认获取最新正式 Release，也可指定版本（包括预发布版本）。脚本只安装 CLI；Linux 使用静态 musl 归档，macOS 支持 Apple Silicon ARM64，Windows 支持 x64。C ABI 库、头文件和示例请使用完整归档或对应软件包。
 
 从仓库运行：

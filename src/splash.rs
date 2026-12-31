@@ -52,6 +52,10 @@ pub fn render(width: usize, height: usize, status: &str) -> Vec<Line> {
             format!("LTaskMgr {}", env!("CARGO_PKG_VERSION")),
             Style::Header,
         ),
+        (
+            format!("编译时间：{}", env!("LTASKMGR_BUILD_TIME_UTC")),
+            Style::Normal,
+        ),
         (String::new(), Style::Normal),
         (status.into(), Style::Normal),
         ("q / Ctrl+C 退出".into(), Style::Muted),
@@ -93,6 +97,7 @@ mod tests {
             assert!(rows.iter().all(|row| row.text.width() <= width));
             if width >= 60 && height >= 16 {
                 assert!(rows.iter().any(|row| row.text.contains("LTaskMgr")));
+                assert!(rows.iter().any(|row| row.text.contains("编译时间：")));
                 assert!(rows.iter().any(|row| row.text.contains("正在采集首个快照")));
                 assert!(
                     rows.iter()

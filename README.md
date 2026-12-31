@@ -84,6 +84,8 @@ Linux musl 目标默认静态链接，构建时可能提示 `dropping unsupporte
 
 ## 安装脚本
 
+从当前源码安装到 `/usr/local/bin` 可运行 `sudo make install`。该目标执行 `cargo install --path . --locked --bin ltaskmgr --root /usr/local --force`；如需其他前缀，可用 `make install PREFIX="$HOME/.local"`。这只安装 CLI，不安装监控动态库和头文件。启动 Logo 下方显示该二进制的 UTC 编译时间。
+
 Linux/macOS 可运行 `sh scripts/install.sh`，Windows 可运行 `.\scripts\install.ps1`。默认下载最新正式 Release，校验 SHA256 后安装到用户目录；支持指定版本和安装路径。Linux 支持 x86_64/ARM64，macOS 支持 Apple Silicon，Windows 支持 x64。打包与发布流程见 [打包与分发](docs/packaging.md)。
 
 ## Tag 发布
@@ -136,6 +138,8 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 | S3 文件浏览器 | `↑↓` / `Enter` / `←` / `r` / `n` / `e` | 填写连接设置 / 进入 / 返回上级 / 刷新 / 下一页 / 编辑连接 |
 | SMB | `r` / `Esc` | 刷新 / 返回工具列表 |
 | SSL/TLS 端口检查 | e / s / r / ↑↓ / Esc | 编辑目标 / 检查 / 重试 / 滚动 / 返回 |
+| 路径追踪 | `e` / `s` / `r` / `↑↓` / `Esc` | 编辑目标 / 追踪 / 重试 / 滚动 / 返回 |
+| 本机路由表 | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新 / 滚动 / 翻页 / 返回 |
 | Docker 容器 | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新名称、Compose 项目、网络、volume 和 CPU/内存占用 / 滚动 / 返回 |
 | ZFS / Btrfs / MD RAID | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新 / 滚动 / 翻页 / 返回工具列表 |
 | NTP | `e` / `Enter` / `r` | 编辑服务器 / 查询 / 重新查询 |

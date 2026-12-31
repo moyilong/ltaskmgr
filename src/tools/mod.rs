@@ -5,6 +5,7 @@ mod dmesg;
 mod docker;
 mod language_init;
 mod license;
+mod network_diag;
 mod ntp;
 mod rdp_cert;
 mod runtime_install;
@@ -64,6 +65,8 @@ enum Kind {
     CpuBench,
     SslPort,
     Docker,
+    Traceroute,
+    Routes,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -103,6 +106,8 @@ enum ResultData {
     CpuBench(cpu_bench::Report),
     SslPort(ssl_port::Report),
     Docker(docker::Report),
+    Traceroute(network_diag::TraceReport),
+    Routes(String),
 }
 struct Job {
     kind: Kind,
@@ -168,6 +173,12 @@ pub struct Tools {
     ssl_port: ssl_port::Form,
     docker_path: Option<std::path::PathBuf>,
     docker_report: Option<docker::Report>,
+    trace_backend: Option<network_diag::TraceBackend>,
+    route_backend: Option<network_diag::Backend>,
+    trace_target: String,
+    trace_draft: Option<String>,
+    trace_report: Option<network_diag::TraceReport>,
+    route_report: Option<String>,
 }
 
 impl Tools {
@@ -267,6 +278,22 @@ impl Tools {
                 description: "名称、Compose 项目、网络、卷及 CPU/内存占用",
             });
         }
+        tools.trace_backend = network_diag::trace_backend();
+        if tools.trace_backend.is_some() {
+            tools.entries.push(Entry {
+                kind: Kind::Traceroute,
+                title: "Traceroute 路径追踪",
+                description: "原生 ICMP 追踪网络跳点与 IP 估计位置",
+            });
+        }
+        tools.route_backend = network_diag::route_backend();
+        if tools.route_backend.is_some() {
+            tools.entries.push(Entry {
+                kind: Kind::Routes,
+                title: "本机路由表",
+                description: "查看系统 IPv4/IPv6 路由",
+            });
+        }
         tools
     }
 
@@ -361,6 +388,12 @@ impl Tools {
             ssl_port: ssl_port::Form::new(),
             docker_path: None,
             docker_report: None,
+            trace_backend: None,
+            route_backend: None,
+            trace_target: "1.1.1.1".into(),
+            trace_draft: None,
+            trace_report: None,
+            route_report: None,
         }
     }
 
@@ -394,6 +427,9 @@ impl Tools {
         let s3_connection = self.s3.connection();
         let ssl_port_path = self.ssl_port_path.clone();
         let docker_path = self.docker_path.clone();
+        let trace_backend = self.trace_backend.clone();
+        let route_backend = self.route_backend.clone();
+        let trace_target = self.trace_target.clone();
         let ssl_target = self.ssl_port.target().to_owned();
         if kind != Kind::Ntp {
             self.started = Some((kind, Instant::now()));
@@ -422,6 +458,14 @@ impl Tools {
                     .ok_or_else(|| "未找到 Docker CLI".to_string())
                     .and_then(|path| docker::read(&path, &cancelled))
                     .map(ResultData::Docker),
+                Kind::Traceroute => trace_backend
+                    .ok_or_else(|| "未找到 traceroute 命令".to_string())
+                    .and_then(|backend| network_diag::trace(&backend, &trace_target, &cancelled))
+                    .map(ResultData::Traceroute),
+                Kind::Routes => route_backend
+                    .ok_or_else(|| "未找到路由查询命令".to_string())
+                    .and_then(|backend| network_diag::routes(&backend, &cancelled))
+                    .map(ResultData::Routes),
                 Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
                 Kind::License => Err("请选择许可查询或操作".into()),
                 Kind::DiskTest => Err("请选择磁盘测试操作".into()),
@@ -703,6 +747,8 @@ impl Tools {
                     }
                     Ok(ResultData::SslPort(report)) => self.ssl_port.finish(report),
                     Ok(ResultData::Docker(report)) => self.docker_report = Some(report),
+                    Ok(ResultData::Traceroute(report)) => self.trace_report = Some(report),
+                    Ok(ResultData::Routes(report)) => self.route_report = Some(report),
                     Ok(ResultData::LanguageInit(outcome)) => self.language_init.finish(Ok(outcome)),
                     Ok(ResultData::Install(language, outcome)) => {
                         self.install_forms[language.index()].finish(Ok(outcome))
@@ -748,6 +794,12 @@ impl Tools {
                         if kind == Kind::Docker {
                             self.docker_report = None;
                         }
+                        if kind == Kind::Traceroute {
+                            self.trace_report = None;
+                        }
+                        if kind == Kind::Routes {
+                            self.route_report = None;
+                        }
                         if kind == Kind::Zfs {
                             self.zfs_report = None;
                         }
@@ -780,6 +832,37 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::Traceroute) {
+            if let Some(draft) = &mut self.trace_draft {
+                match key {
+                    Key::Escape => self.trace_draft = None,
+                    Key::Enter => {
+                        self.trace_target = draft.trim().to_owned();
+                        self.trace_draft = None;
+                        self.trace_report = None;
+                    }
+                    Key::Backspace => {
+                        draft.pop();
+                    }
+                    Key::Char(c)
+                        if (c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+                            && draft.len() < 253 =>
+                    {
+                        draft.push(c)
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            if matches!(key, Key::Char('e' | 'E')) && self.job.is_none() {
+                self.trace_draft = Some(self.trace_target.clone());
+                return true;
+            }
+            if matches!(key, Key::Char('s' | 'S')) {
+                self.refresh(Kind::Traceroute);
+                return true;
+            }
+        }
         if self.page == Some(Kind::SslPort) {
             match self.ssl_port.input(key, self.job.is_some()) {
                 ssl_port::Input::Handled => return true,
@@ -1092,7 +1175,10 @@ impl Tools {
                     self.scroll = 0;
                     self.message.clear();
                     if kind.auto_refresh()
-                        || matches!(kind, Kind::Windows | Kind::RdpCert | Kind::Docker)
+                        || matches!(
+                            kind,
+                            Kind::Windows | Kind::RdpCert | Kind::Docker | Kind::Routes
+                        )
                     {
                         self.refresh(kind);
                     }
@@ -1131,6 +1217,14 @@ impl Tools {
             Some(Kind::CpuBench) => "s单线程 m多线程 x取消 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
             Some(Kind::SslPort) => self.ssl_port.footer(),
             Some(Kind::Docker) => "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
+            Some(Kind::Routes) => "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
+            Some(Kind::Traceroute) => {
+                if self.trace_draft.is_some() {
+                    "输入域名或 IP Enter保存 Esc取消"
+                } else {
+                    "e编辑目标 s/Enter追踪 r重试 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出"
+                }
+            }
         }
     }
 
@@ -1305,6 +1399,38 @@ impl Tools {
                         }
                         if let Some(note) = &report.note {
                             wrapped_rows(note, width, Style::Warning, &mut rows);
+                        }
+                    }
+                }
+                Some(Kind::Routes) => {
+                    rows.push(line("本机路由表", Style::Header));
+                    if let Some(report) = &self.route_report {
+                        for text in report.lines() {
+                            wrapped_rows(text, width, Style::Normal, &mut rows);
+                        }
+                    }
+                }
+                Some(Kind::Traceroute) => {
+                    rows.push(line("Traceroute 路径追踪", Style::Header));
+                    rows.push(line(
+                        format!(
+                            "目标：{}{}",
+                            self.trace_draft.as_ref().unwrap_or(&self.trace_target),
+                            if self.trace_draft.is_some() {
+                                "▏"
+                            } else {
+                                ""
+                            }
+                        ),
+                        Style::Normal,
+                    ));
+                    if let Some(report) = &self.trace_report {
+                        for text in report.output.lines() {
+                            wrapped_rows(text, width, Style::Normal, &mut rows);
+                        }
+                        rows.push(line("公网 IP 估计位置（ipwho.is）", Style::Header));
+                        for text in &report.locations {
+                            wrapped_rows(text, width, Style::Normal, &mut rows);
                         }
                     }
                 }

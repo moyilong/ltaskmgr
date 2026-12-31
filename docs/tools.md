@@ -1,5 +1,11 @@
 # 内部可选工具（v0.3）
 
+## 路径追踪与本机路由
+
+路径追踪由程序自身通过 ICMP Echo 实现，不调用系统 `traceroute` / `tracert`。按 `e` 输入域名或 IPv4，按 `s` / `Enter` 开始查询，`r` 重试。追踪最多 16 跳，每跳等待约一秒，无响应显示 `*`；当前支持 IPv4。Windows 使用系统 ICMP API；Linux/macOS 使用原始 ICMP socket，系统可能要求 CAP_NET_RAW 或管理员权限，权限不足时显示实际错误。检测到 `curl` 时，工具会将响应跳点的公网 IP 发送到 `ipwho.is`，显示国家/地区/城市估计位置。私网、回环和保留地址不查询；没有 `curl` 或查询失败时显示未知。地理位置由第三方 IP 数据库推测，不表示设备的精确物理地址。
+
+本机路由表入口在 Windows 使用 `route print`、Linux 使用 `ip -4/-6 route show table all`、macOS 使用 `netstat -rn`。打开时读取一次，按 `r` 手动刷新；查询在后台运行，仅查看当前系统路由，不增加或删除路由。
+
 ## Docker 容器
 
 系统中有 `docker` CLI 时显示入口。进入页面读取 Docker 当前上下文中的所有容器，包括已停止容器；`r` 手动刷新。按容器显示名称、状态、Compose project 标签、连接的网络、具名 volume 挂载及一次采样的 CPU/内存占用。已停止容器或 Docker 未提供统计值时显示 `—`。CLI 无法连接 daemon 或无权限时显示实际错误。查询只读，不启动、停止或修改容器。

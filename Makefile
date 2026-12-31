@@ -1,8 +1,5 @@
+PREFIX ?= /usr/local
 
-
-
-target/release/ltaskmgr:
-	cargo build -r
-
+.PHONY: install
 install:
-	cp target/release/ltaskmgr /usr/local/bin/
+	cargo install --path . --locked --bin ltaskmgr --root "$(PREFIX)" --force
