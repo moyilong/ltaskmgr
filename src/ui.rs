@@ -1761,24 +1761,70 @@ impl App {
         }
         if !data.memory_modules.is_empty() {
             sections.push((rows.len(), "内存 · 速率、型号与容量"));
-            for module in &data.memory_modules {
+            let inner_width = width.saturating_sub(4);
+            if inner_width >= 53 {
+                let (name_width, speed_width, capacity_width) = (12, 14, 10);
+                let model_width = inner_width - name_width - speed_width - capacity_width - 9;
                 rows.push(line(
                     format!(
-                        "{}  速率：{}  型号：{}  容量：{}",
-                        module.name,
-                        if module.speed.is_empty() {
-                            "N/A"
-                        } else {
-                            &module.speed
-                        },
-                        module.part_number.as_deref().unwrap_or("N/A"),
-                        module
-                            .capacity
-                            .map(|size| bytes(size as f64))
-                            .unwrap_or_else(|| "N/A".into()),
+                        "{} │ {} │ {} │ {}",
+                        fit("内存条", name_width),
+                        fit("速率", speed_width),
+                        fit("型号", model_width),
+                        fit("容量", capacity_width)
                     ),
-                    Style::Normal,
+                    Style::Header,
                 ));
+                for module in &data.memory_modules {
+                    let capacity = module
+                        .capacity
+                        .map(|size| bytes(size as f64))
+                        .unwrap_or_else(|| "N/A".into());
+                    rows.push(line(
+                        format!(
+                            "{} │ {} │ {} │ {}",
+                            fit(&module.name, name_width),
+                            fit(
+                                if module.speed.is_empty() {
+                                    "N/A"
+                                } else {
+                                    &module.speed
+                                },
+                                speed_width
+                            ),
+                            fit(module.part_number.as_deref().unwrap_or("N/A"), model_width),
+                            fit(&capacity, capacity_width)
+                        ),
+                        Style::Normal,
+                    ));
+                }
+            } else {
+                for module in &data.memory_modules {
+                    rows.push(line(&module.name, Style::Header));
+                    for (label, value) in [
+                        (
+                            "速率",
+                            if module.speed.is_empty() {
+                                "N/A"
+                            } else {
+                                &module.speed
+                            },
+                        ),
+                        ("型号", module.part_number.as_deref().unwrap_or("N/A")),
+                    ] {
+                        rows.push(line(format!("{label} │ {value}"), Style::Normal));
+                    }
+                    rows.push(line(
+                        format!(
+                            "容量 │ {}",
+                            module
+                                .capacity
+                                .map(|size| bytes(size as f64))
+                                .unwrap_or_else(|| "N/A".into())
+                        ),
+                        Style::Normal,
+                    ));
+                }
             }
         }
         sections.push((rows.len(), "频率 · 系统报告"));
@@ -2608,6 +2654,33 @@ mod tests {
         assert!(text.contains("型号描述：N/A"));
         assert!(text.contains("权限不足"));
         assert!(!text.contains("漏洞与缓解"));
+
+        app.snapshot.as_mut().unwrap().memory_modules =
+            vec![ltaskmgr_monitor::hardware_info::MemoryModule {
+                name: "DIMM 0".into(),
+                speed: "3200 MT/s".into(),
+                part_number: Some("TEST-32G".into()),
+                capacity: Some(32 * 1024 * 1024 * 1024),
+            }];
+        let wide = app.system_info(80);
+        assert!(wide.iter().any(|row| row.text.contains("内存条")
+            && row.text.contains("速率")
+            && row.text.contains("型号")
+            && row.text.contains("容量")));
+        assert!(wide.iter().any(|row| row.text.contains("DIMM 0")
+            && row.text.contains("3200 MT/s")
+            && row.text.contains("TEST-32G")));
+        let narrow = app.system_info(40);
+        assert!(
+            narrow
+                .iter()
+                .any(|row| row.text.contains("速率 │ 3200 MT/s"))
+        );
+        assert!(
+            narrow
+                .iter()
+                .any(|row| row.text.contains("型号 │ TEST-32G"))
+        );
 
         app.snapshot.as_mut().unwrap().cpu_info.vulnerabilities =
             vec![("Spectre v2".into(), "Mitigation: enabled".into())];
