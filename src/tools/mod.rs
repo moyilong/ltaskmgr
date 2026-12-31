@@ -1405,9 +1405,7 @@ impl Tools {
                 Some(Kind::Routes) => {
                     rows.push(line("本机路由表", Style::Header));
                     if let Some(report) = &self.route_report {
-                        for text in report.lines() {
-                            wrapped_rows(text, width, Style::Normal, &mut rows);
-                        }
+                        route_rows(report, width, &mut rows);
                     }
                 }
                 Some(Kind::Traceroute) => {
@@ -1621,6 +1619,132 @@ fn wrapped_rows(text: &str, width: usize, style: Style, rows: &mut Vec<Line>) {
     rows.push(line(part, style));
 }
 
+fn route_rows(report: &str, width: usize, rows: &mut Vec<Line>) {
+    let mut family = "";
+    let mut routes = Vec::new();
+    let mut notes = Vec::new();
+    for raw in report.lines() {
+        let text = raw.trim();
+        let section = match text {
+            "IPv4" | "Internet:" | "IPv4 Route Table" => Some("IPv4"),
+            "IPv6" | "Internet6:" | "IPv6 Route Table" => Some("IPv6"),
+            _ if text.starts_with("IPv4 ") => Some("IPv4"),
+            _ if text.starts_with("IPv6 ") => Some("IPv6"),
+            _ => None,
+        };
+        if let Some(section) = section {
+            if !routes.is_empty() {
+                route_table(family, &routes, width, rows);
+                routes.clear();
+            }
+            family = section;
+            continue;
+        }
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(route) = parse_route_line(text, family) {
+            routes.push(route);
+        } else {
+            notes.push(text.to_owned());
+        }
+    }
+    if !routes.is_empty() {
+        route_table(family, &routes, width, rows);
+    }
+    for note in notes {
+        wrapped_rows(&note, width, Style::Muted, rows);
+    }
+}
+
+fn parse_route_line(text: &str, family: &str) -> Option<Vec<String>> {
+    let parts: Vec<_> = text.split_whitespace().collect();
+    if family == "IPv6"
+        && parts.len() >= 4
+        && parts[0].parse::<u32>().is_ok()
+        && parts[1].parse::<u32>().is_ok()
+    {
+        return Some(vec![
+            parts[2].into(),
+            parts[3].into(),
+            parts[0].into(),
+            format!("跃点 {}", parts[1]),
+        ]);
+    }
+    if (family == "IPv4" || family == "IPv6")
+        && !text.contains("Route Table")
+        && (parts[0] == "default"
+            || parts[0].parse::<std::net::IpAddr>().is_ok()
+            || parts[0].contains('/'))
+    {
+        if parts.len() == 5
+            && parts[0].parse::<std::net::Ipv4Addr>().is_ok()
+            && parts[1].parse::<std::net::Ipv4Addr>().is_ok()
+            && parts[4].parse::<u32>().is_ok()
+        {
+            return Some(vec![
+                format!("{} / {}", parts[0], parts[1]),
+                parts[2].into(),
+                parts[3].into(),
+                parts[4].into(),
+            ]);
+        }
+        if parts.len() >= 4
+            && parts[2].starts_with('U')
+            && !parts.contains(&"dev")
+            && !parts.contains(&"via")
+        {
+            return Some(vec![
+                parts[0].into(),
+                parts[1].into(),
+                parts[3].into(),
+                parts[2..].join(" "),
+            ]);
+        }
+        let destination = *parts.first()?;
+        let mut gateway = "—";
+        let mut interface = "—";
+        let mut details = Vec::new();
+        let mut index = 1;
+        while index < parts.len() {
+            match parts[index] {
+                "via" if index + 1 < parts.len() => {
+                    gateway = parts[index + 1];
+                    index += 2;
+                }
+                "dev" if index + 1 < parts.len() => {
+                    interface = parts[index + 1];
+                    index += 2;
+                }
+                value => {
+                    details.push(value);
+                    index += 1;
+                }
+            }
+        }
+        return Some(vec![
+            destination.into(),
+            gateway.into(),
+            interface.into(),
+            details.join(" "),
+        ]);
+    }
+    None
+}
+
+fn route_table(family: &str, routes: &[Vec<String>], width: usize, rows: &mut Vec<Line>) {
+    let table = smb::Table {
+        title: match family {
+            "IPv4" => "IPv4",
+            "IPv6" => "IPv6",
+            _ => "路由",
+        },
+        headers: vec!["目标", "网关", "接口", "属性 / 跃点"],
+        rows: routes.to_vec(),
+    };
+    table_rows(&table, width, rows);
+}
+
 fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
     rows.push(line(
         format!("{} · {}", table.title, table.rows.len()),
@@ -1684,6 +1808,33 @@ fn table_rows(table: &smb::Table, width: usize, rows: &mut Vec<Line>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn route_table_formats_platform_records_and_keeps_unrecognized_lines() {
+        let mut rows = Vec::new();
+        route_rows(
+            "IPv4\ndefault via 192.0.2.1 dev eth0 metric 100\nIPv6\n12 331 ::/0 fe80::1\nnotice from system",
+            80,
+            &mut rows,
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("目标") && matches!(row.style, Style::Header))
+        );
+        assert!(rows.iter().any(|row| row.text.contains("eth0")));
+        assert!(rows.iter().any(|row| row.text.contains("::/0")));
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("notice from system"))
+        );
+        assert_eq!(
+            parse_route_line("0.0.0.0 0.0.0.0 192.0.2.1 192.0.2.2 25", "IPv4").unwrap()[0],
+            "0.0.0.0 / 0.0.0.0"
+        );
+        assert_eq!(
+            parse_route_line("default 192.0.2.1 UGSc en0", "IPv4").unwrap()[2],
+            "en0"
+        );
+    }
     #[test]
     fn windows_tools_never_poll_or_apply_automatically() {
         let mut tools = Tools::with_backends(None, None, None, None);
