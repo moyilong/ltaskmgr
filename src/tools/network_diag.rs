@@ -267,6 +267,8 @@ fn trace_unix(destination: Ipv4Addr, stop: &AtomicBool) -> Result<String, String
         ));
     }
     let address = libc::sockaddr_in {
+        #[cfg(target_os = "macos")]
+        sin_len: mem::size_of::<libc::sockaddr_in>() as u8,
         sin_family: libc::AF_INET as _,
         sin_port: 0,
         sin_addr: libc::in_addr {
