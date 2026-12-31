@@ -2,6 +2,7 @@ mod command;
 mod cpu_bench;
 mod disk_test;
 mod dmesg;
+mod docker;
 mod language_init;
 mod license;
 mod ntp;
@@ -62,6 +63,7 @@ enum Kind {
     S3,
     CpuBench,
     SslPort,
+    Docker,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -100,6 +102,7 @@ enum ResultData {
     S3(Vec<s3::Item>, Option<String>),
     CpuBench(cpu_bench::Report),
     SslPort(ssl_port::Report),
+    Docker(docker::Report),
 }
 struct Job {
     kind: Kind,
@@ -163,6 +166,8 @@ pub struct Tools {
     cpu_bench_progress: Arc<std::sync::atomic::AtomicUsize>,
     ssl_port_path: Option<std::path::PathBuf>,
     ssl_port: ssl_port::Form,
+    docker_path: Option<std::path::PathBuf>,
+    docker_report: Option<docker::Report>,
 }
 
 impl Tools {
@@ -252,6 +257,14 @@ impl Tools {
                 kind: Kind::SslPort,
                 title: "SSL/TLS 端口检查",
                 description: "证书、有效期、OCSP 与 Early Data",
+            });
+        }
+        tools.docker_path = docker::detect();
+        if tools.docker_path.is_some() {
+            tools.entries.push(Entry {
+                kind: Kind::Docker,
+                title: "Docker 容器",
+                description: "名称、Compose 项目、网络、卷及 CPU/内存占用",
             });
         }
         tools
@@ -346,6 +359,8 @@ impl Tools {
             cpu_bench_progress: cpu_bench::progress(),
             ssl_port_path: None,
             ssl_port: ssl_port::Form::new(),
+            docker_path: None,
+            docker_report: None,
         }
     }
 
@@ -378,6 +393,7 @@ impl Tools {
         let s3_token = self.s3.page_token.clone();
         let s3_connection = self.s3.connection();
         let ssl_port_path = self.ssl_port_path.clone();
+        let docker_path = self.docker_path.clone();
         let ssl_target = self.ssl_port.target().to_owned();
         if kind != Kind::Ntp {
             self.started = Some((kind, Instant::now()));
@@ -402,6 +418,10 @@ impl Tools {
                     .ok_or_else(|| "未找到 OpenSSL".to_string())
                     .and_then(|path| ssl_port::check(&path, &ssl_target, &cancelled))
                     .map(ResultData::SslPort),
+                Kind::Docker => docker_path
+                    .ok_or_else(|| "未找到 Docker CLI".to_string())
+                    .and_then(|path| docker::read(&path, &cancelled))
+                    .map(ResultData::Docker),
                 Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
                 Kind::License => Err("请选择许可查询或操作".into()),
                 Kind::DiskTest => Err("请选择磁盘测试操作".into()),
@@ -682,6 +702,7 @@ impl Tools {
                         self.cpu_bench_reports[index] = Some(report);
                     }
                     Ok(ResultData::SslPort(report)) => self.ssl_port.finish(report),
+                    Ok(ResultData::Docker(report)) => self.docker_report = Some(report),
                     Ok(ResultData::LanguageInit(outcome)) => self.language_init.finish(Ok(outcome)),
                     Ok(ResultData::Install(language, outcome)) => {
                         self.install_forms[language.index()].finish(Ok(outcome))
@@ -723,6 +744,9 @@ impl Tools {
                         }
                         if kind == Kind::Smb {
                             self.report = None;
+                        }
+                        if kind == Kind::Docker {
+                            self.docker_report = None;
                         }
                         if kind == Kind::Zfs {
                             self.zfs_report = None;
@@ -1067,7 +1091,9 @@ impl Tools {
                     self.page = Some(kind);
                     self.scroll = 0;
                     self.message.clear();
-                    if kind.auto_refresh() || matches!(kind, Kind::Windows | Kind::RdpCert) {
+                    if kind.auto_refresh()
+                        || matches!(kind, Kind::Windows | Kind::RdpCert | Kind::Docker)
+                    {
                         self.refresh(kind);
                     }
                 }
@@ -1104,6 +1130,7 @@ impl Tools {
             Some(Kind::S3) => self.s3.footer(),
             Some(Kind::CpuBench) => "s单线程 m多线程 x取消 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
             Some(Kind::SslPort) => self.ssl_port.footer(),
+            Some(Kind::Docker) => "r刷新 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
         }
     }
 
@@ -1232,6 +1259,53 @@ impl Tools {
                         }
                         rows.extend(report.raw.iter().map(|text| line(text, Style::Normal)));
                         rows.extend(report.notes.iter().map(|text| line(text, Style::Warning)));
+                    }
+                }
+                Some(Kind::Docker) => {
+                    rows.push(line("Docker 容器", Style::Header));
+                    if let Some(report) = &self.docker_report {
+                        if report.containers.is_empty() {
+                            rows.push(line("没有容器", Style::Normal));
+                        }
+                        for container in &report.containers {
+                            rows.push(line(
+                                format!("{}  [{}]", container.name, container.state),
+                                Style::Header,
+                            ));
+                            for detail in [
+                                format!(
+                                    "Compose 项目：{}",
+                                    container.project.as_deref().unwrap_or("—")
+                                ),
+                                format!(
+                                    "网络：{}",
+                                    if container.networks.is_empty() {
+                                        "—".to_owned()
+                                    } else {
+                                        container.networks.join(", ")
+                                    }
+                                ),
+                                format!(
+                                    "Volumes：{}",
+                                    if container.volumes.is_empty() {
+                                        "—".to_owned()
+                                    } else {
+                                        container.volumes.join(", ")
+                                    }
+                                ),
+                                format!(
+                                    "CPU：{}  内存：{}",
+                                    container.cpu.as_deref().unwrap_or("—"),
+                                    container.memory.as_deref().unwrap_or("—")
+                                ),
+                            ] {
+                                wrapped_rows(&detail, width, Style::Normal, &mut rows);
+                            }
+                            rows.push(line("", Style::Normal));
+                        }
+                        if let Some(note) = &report.note {
+                            wrapped_rows(note, width, Style::Warning, &mut rows);
+                        }
                     }
                 }
                 Some(Kind::CpuBench) => {

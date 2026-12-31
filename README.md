@@ -136,6 +136,7 @@ GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库�
 | S3 文件浏览器 | `↑↓` / `Enter` / `←` / `r` / `n` / `e` | 填写连接设置 / 进入 / 返回上级 / 刷新 / 下一页 / 编辑连接 |
 | SMB | `r` / `Esc` | 刷新 / 返回工具列表 |
 | SSL/TLS 端口检查 | e / s / r / ↑↓ / Esc | 编辑目标 / 检查 / 重试 / 滚动 / 返回 |
+| Docker 容器 | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新名称、Compose 项目、网络、volume 和 CPU/内存占用 / 滚动 / 返回 |
 | ZFS / Btrfs / MD RAID | `r` / `↑↓` / `PgUp/PgDn` / `Esc` | 刷新 / 滚动 / 翻页 / 返回工具列表 |
 | NTP | `e` / `Enter` / `r` | 编辑服务器 / 查询 / 重新查询 |
 | NTP | `s`，然后 `y` | 预览目标时间，再确认修改系统时间 |
