@@ -12,7 +12,7 @@ const DATABASES: [(&str, &str); 5] = [
         "https://raw.githubusercontent.com/vcrhonek/hwdata/master/usb.ids",
     ),
     ("oui.csv", "https://standards-oui.ieee.org/oui/oui.csv"),
-    ("mam.csv", "https://standards-oui.ieee.org/mam/mam.csv"),
+    ("mam.csv", "https://standards-oui.ieee.org/oui28/mam.csv"),
     (
         "oui36.csv",
         "https://standards-oui.ieee.org/oui36/oui36.csv",
