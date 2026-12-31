@@ -1,5 +1,5 @@
 use aes::Aes128;
-use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{Block, BlockCipherEncrypt, KeyInit};
 use des::Des;
 use flate2::{Compression as GzipLevel, write::GzEncoder};
 use md5::Md5;
@@ -115,12 +115,12 @@ fn hash<D: Digest + Default>(stop: &AtomicBool, deadline: Instant) -> Result<usi
     )
 }
 
-fn encrypt<C: BlockEncrypt + KeyInit>(
+fn encrypt<C: BlockCipherEncrypt + KeyInit>(
     stop: &AtomicBool,
     deadline: Instant,
 ) -> Result<usize, String> {
     let cipher = C::new(&Default::default());
-    let mut block = GenericArray::<u8, C::BlockSize>::default();
+    let mut block = Block::<C>::default();
     measure(
         || {
             for _ in 0..1024 {
@@ -157,7 +157,7 @@ fn compress_once(index: usize, data: &[u8]) -> Result<Vec<u8>, String> {
             encoder.finish().map_err(|e| e.to_string())?
         }
         11 => zstd::bulk::compress(data, 1).map_err(|e| e.to_string())?,
-        12 => lz4_flex::compress_prepend_size(data),
+        12 => lz4_flex::block::compress_prepend_size(data),
         13 => {
             let mut encoder = XzEncoder::new(Vec::new(), 1);
             encoder.write_all(data).map_err(|e| e.to_string())?;
@@ -323,7 +323,7 @@ mod tests {
                     output
                 }
                 11 => zstd::bulk::decompress(&compressed, input.len()).unwrap(),
-                12 => lz4_flex::decompress_size_prepended(&compressed).unwrap(),
+                12 => lz4_flex::block::decompress_size_prepended(&compressed).unwrap(),
                 13 | 14 => {
                     let stream = if index == 13 {
                         Stream::new_stream_decoder(u64::MAX, 0).unwrap()
