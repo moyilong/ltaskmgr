@@ -147,13 +147,20 @@ fn run() -> Result<(), String> {
         );
     }
     let mut terminal = terminal::Terminal::enter().map_err(|e| format!("无法初始化终端: {e}"))?;
-    let mut app = ui::App::new(interval);
     let mut previous_frame = Vec::new();
     let (columns, height) = terminal.size();
     let width = columns.saturating_sub(1).clamp(1, 500);
     let height = height.clamp(1, 200);
     ui::paint(
-        &splash::render(width, height),
+        &splash::render(width, height, "正在检查可用工具…"),
+        width,
+        height,
+        &mut previous_frame,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut app = ui::App::new(interval);
+    ui::paint(
+        &splash::render(width, height, "正在启动系统采集…"),
         width,
         height,
         &mut previous_frame,
@@ -173,7 +180,7 @@ fn run() -> Result<(), String> {
         let width = columns.saturating_sub(1).clamp(1, 500);
         let height = height.clamp(1, 200);
         let frame = if app.snapshot.is_none() {
-            splash::render(width, height)
+            splash::render(width, height, "正在采集首个快照…")
         } else {
             app.render(width, height)
         };
