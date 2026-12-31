@@ -1,7 +1,7 @@
 [package]
 name = "ltaskmgr"
 
-version = "0.6.7" # 修改此行，自动发布
+version = "0.7.0" # 修改此行，自动发布
 edition = "2024"
 rust-version = "1.95"
 description = "Cross-platform terminal task and resource manager"
