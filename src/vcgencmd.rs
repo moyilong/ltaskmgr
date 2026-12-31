@@ -73,13 +73,18 @@ impl Monitor {
 
 #[cfg(target_os = "linux")]
 fn find() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let dirs = std::env::var_os("PATH")
         .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
         .unwrap_or_default();
     dirs.into_iter()
         .chain([PathBuf::from("/usr/bin"), PathBuf::from("/opt/vc/bin")])
         .map(|dir| dir.join("vcgencmd"))
-        .find(|path| path.is_file())
+        .find(|path| {
+            path.metadata().is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
 }
 
 #[cfg(target_os = "linux")]
