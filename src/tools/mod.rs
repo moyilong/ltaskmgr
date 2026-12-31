@@ -9,6 +9,7 @@ mod rdp_cert;
 mod runtime_install;
 mod s3;
 mod smb;
+mod ssl_port;
 mod storage;
 mod vpk;
 mod windows_tools;
@@ -60,6 +61,7 @@ enum Kind {
     Vpk,
     S3,
     CpuBench,
+    SslPort,
 }
 impl Kind {
     fn auto_refresh(self) -> bool {
@@ -97,6 +99,7 @@ enum ResultData {
     Vpk(String),
     S3(Vec<s3::Item>, Option<String>),
     CpuBench(cpu_bench::Report),
+    SslPort(ssl_port::Report),
 }
 struct Job {
     kind: Kind,
@@ -158,6 +161,8 @@ pub struct Tools {
     cpu_bench_reports: [Option<cpu_bench::Report>; 2],
     cpu_bench_mode: cpu_bench::Mode,
     cpu_bench_progress: Arc<std::sync::atomic::AtomicUsize>,
+    ssl_port_path: Option<std::path::PathBuf>,
+    ssl_port: ssl_port::Form,
 }
 
 impl Tools {
@@ -241,6 +246,14 @@ impl Tools {
             title: "CPU 跑分",
             description: "质数、哈希、加密与压缩吞吐量",
         });
+        tools.ssl_port_path = ssl_port::detect();
+        if tools.ssl_port_path.is_some() {
+            tools.entries.push(Entry {
+                kind: Kind::SslPort,
+                title: "SSL/TLS 端口检查",
+                description: "证书、有效期、OCSP 与 Early Data",
+            });
+        }
         tools
     }
 
@@ -331,6 +344,8 @@ impl Tools {
             cpu_bench_reports: [None, None],
             cpu_bench_mode: cpu_bench::Mode::Single,
             cpu_bench_progress: cpu_bench::progress(),
+            ssl_port_path: None,
+            ssl_port: ssl_port::Form::new(),
         }
     }
 
@@ -343,6 +358,9 @@ impl Tools {
             return;
         }
         self.message.clear();
+        if kind == Kind::SslPort {
+            self.ssl_port.clear();
+        }
         let (sender, receiver) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&stop);
@@ -359,6 +377,8 @@ impl Tools {
         let s3_prefix = self.s3.prefix.clone();
         let s3_token = self.s3.page_token.clone();
         let s3_connection = self.s3.connection();
+        let ssl_port_path = self.ssl_port_path.clone();
+        let ssl_target = self.ssl_port.target().to_owned();
         if kind != Kind::Ntp {
             self.started = Some((kind, Instant::now()));
         } else {
@@ -378,6 +398,10 @@ impl Tools {
                     .map(ResultData::Storage),
                 Kind::Wol => Err("WOL 需要手动发送".into()),
                 Kind::CpuBench => Err("按 s 开始 CPU 跑分".into()),
+                Kind::SslPort => ssl_port_path
+                    .ok_or_else(|| "未找到 OpenSSL".to_string())
+                    .and_then(|path| ssl_port::check(&path, &ssl_target, &cancelled))
+                    .map(ResultData::SslPort),
                 Kind::Windows => windows_tools::run(None, &cancelled).map(ResultData::Windows),
                 Kind::License => Err("请选择许可查询或操作".into()),
                 Kind::DiskTest => Err("请选择磁盘测试操作".into()),
@@ -657,6 +681,7 @@ impl Tools {
                         let index = usize::from(report.mode == cpu_bench::Mode::Multi);
                         self.cpu_bench_reports[index] = Some(report);
                     }
+                    Ok(ResultData::SslPort(report)) => self.ssl_port.finish(report),
                     Ok(ResultData::LanguageInit(outcome)) => self.language_init.finish(Ok(outcome)),
                     Ok(ResultData::Install(language, outcome)) => {
                         self.install_forms[language.index()].finish(Ok(outcome))
@@ -731,6 +756,29 @@ impl Tools {
 
     /// Consume only tool-local keys; unhandled keys retain global tab/quit actions.
     pub fn input(&mut self, key: Key, height: usize) -> bool {
+        if self.page == Some(Kind::SslPort) {
+            match self.ssl_port.input(key, self.job.is_some()) {
+                ssl_port::Input::Handled => return true,
+                ssl_port::Input::Back => {
+                    if self
+                        .job
+                        .as_ref()
+                        .is_some_and(|job| job.kind == Kind::SslPort)
+                    {
+                        self.job = None;
+                    }
+                    self.page = None;
+                    self.scroll = 0;
+                    self.message.clear();
+                    return true;
+                }
+                ssl_port::Input::Check => {
+                    self.refresh(Kind::SslPort);
+                    return true;
+                }
+                ssl_port::Input::Unhandled => {}
+            }
+        }
         if self.page == Some(Kind::S3) {
             return match self.s3.input(key, self.job.is_some()) {
                 s3::Input::Handled => true,
@@ -1055,10 +1103,24 @@ impl Tools {
             Some(Kind::Vpk) => self.vpk.footer(),
             Some(Kind::S3) => self.s3.footer(),
             Some(Kind::CpuBench) => "s单线程 m多线程 x取消 ↑↓/PgUp/PgDn滚动 Esc返回工具 | q退出",
+            Some(Kind::SslPort) => self.ssl_port.footer(),
         }
     }
 
     pub fn rows(&mut self, width: usize, height: usize) -> Vec<Line> {
+        if self.page == Some(Kind::SslPort) {
+            let mut rows = self.ssl_port.rows(
+                width,
+                self.job
+                    .as_ref()
+                    .is_some_and(|job| job.kind == Kind::SslPort),
+            );
+            if !self.message.is_empty() {
+                wrapped_rows(&self.message, width, Style::Warning, &mut rows);
+            }
+            self.scroll = self.scroll.min(rows.len().saturating_sub(height));
+            return rows.into_iter().skip(self.scroll).take(height).collect();
+        }
         if self.page == Some(Kind::S3) {
             return self.s3.rows(width, height, self.job.is_some());
         }
@@ -1248,6 +1310,7 @@ impl Tools {
                 }
                 Some(Kind::Vpk) => unreachable!("VPK rows rendered above"),
                 Some(Kind::S3) => unreachable!("S3 rows rendered above"),
+                Some(Kind::SslPort) => unreachable!("SSL/TLS rows rendered above"),
                 Some(Kind::Ntp) => {
                     rows.push(line("NTP 时间校对", Style::Header));
                     rows.push(line(
