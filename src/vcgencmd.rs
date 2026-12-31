@@ -12,7 +12,6 @@ use crate::model::Sensor;
 #[derive(Default)]
 pub struct Report {
     pub sensors: Vec<Sensor>,
-    pub details: Vec<String>,
 }
 
 pub struct Monitor {
@@ -137,75 +136,66 @@ fn number(text: &str, prefix: &str, suffix: &str) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn pmic_sensors(output: &str) -> Vec<Sensor> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (label, reading) = line.trim().split_once(' ')?;
+            let (field, reading) = reading.trim().split_once('=')?;
+            let (kind, unit) = if field.starts_with("current(") {
+                ("电流", "A")
+            } else if field.starts_with("volt(") || field.starts_with("voltage(") {
+                ("电压", "V")
+            } else {
+                return None;
+            };
+            let value = number(reading, "", unit)?;
+            Some(Sensor {
+                name: format!("树莓派固件 · PMIC {label}"),
+                kind,
+                value,
+                unit,
+                limit: None,
+            })
+        })
+        .collect()
+}
+
 #[cfg(target_os = "linux")]
 fn read(path: &PathBuf) -> Report {
     let mut report = Report::default();
-    let mut queries: Vec<Vec<&str>> = vec![
-        // vec!["commands"],
-        vec!["version"],
-        vec!["get_throttled"],
-        vec!["measure_temp"],
-        vec!["get_config", "int"],
-        vec!["get_config", "str"],
-        vec!["get_mem", "arm"],
-        vec!["get_mem", "gpu"],
-    ];
+    let mut queries: Vec<Vec<&str>> = Vec::new();
     for clock in ["arm", "core", "h264", "isp", "v3d", "uart", "pwm", "emmc"] {
         queries.push(vec!["measure_clock", clock]);
     }
     for rail in ["core", "sdram_c", "sdram_i", "sdram_p"] {
         queries.push(vec!["measure_volts", rail]);
     }
-    for codec in ["H264", "MPG2", "WVC1", "MPG4", "MJPG", "WMV9"] {
-        queries.push(vec!["codec_enabled", codec]);
-    }
+    queries.push(vec!["pmic_read_adc"]);
     for args in queries {
-        let name = args.join(" ");
-        match query(path, &args) {
-            Ok(value) => {
-                let sensor = if args[0] == "measure_temp" {
-                    number(&value, "temp=", "'C").map(|value| Sensor {
-                        name: "树莓派固件 · 温度".into(),
-                        kind: "温度",
-                        value,
-                        unit: "°C",
-                        limit: None,
-                    })
-                } else if args[0] == "measure_clock" {
-                    number(&value, &format!("frequency({})=", args[1]), "").map(|value| Sensor {
+        if let Ok(value) = query(path, &args) {
+            if args[0] == "pmic_read_adc" {
+                report.sensors.extend(pmic_sensors(&value));
+            } else if args[0] == "measure_clock" {
+                if let Some(value) = number(&value, &format!("frequency({})=", args[1]), "") {
+                    report.sensors.push(Sensor {
                         name: format!("树莓派固件 · {} 时钟", args[1]),
                         kind: "频率",
                         value: value / 1_000_000.0,
                         unit: "MHz",
                         limit: None,
-                    })
-                } else if args[0] == "measure_volts" {
-                    number(&value, "volt=", "V").map(|value| Sensor {
-                        name: format!("树莓派固件 · {} 电压", args[1]),
-                        kind: "电压",
-                        value,
-                        unit: "V",
-                        limit: None,
-                    })
-                } else {
-                    None
-                };
-                if let Some(sensor) = sensor {
-                    report.sensors.push(sensor);
-                } else {
-                    for line in value.lines() {
-                        report.details.push(format!("树莓派: {name}: {line}"));
-                    }
+                    });
                 }
+            } else if let Some(value) = number(&value, "volt=", "V") {
+                report.sensors.push(Sensor {
+                    name: format!("树莓派固件 · {} 电压", args[1]),
+                    kind: "电压",
+                    value,
+                    unit: "V",
+                    limit: None,
+                });
             }
-            Err(error) => report.details.push(format!(
-                "树莓派: {name}: {}",
-                if error.is_empty() {
-                    "查询失败"
-                } else {
-                    &error
-                }
-            )),
         }
     }
     report
@@ -213,11 +203,20 @@ fn read(path: &PathBuf) -> Report {
 
 #[cfg(test)]
 mod tests {
-    use super::number;
+    use super::{number, pmic_sensors};
     #[test]
     fn parse_firmware_units() {
-        assert_eq!(number("temp=47.2'C", "temp=", "'C"), Some(47.2));
         assert_eq!(number("volt=0.8625V", "volt=", "V"), Some(0.8625));
-        assert_eq!(number("temp=bad'C", "temp=", "'C"), None);
+        assert_eq!(
+            number("frequency(48)=1500000000", "frequency(48)=", ""),
+            Some(1_500_000_000.0)
+        );
+        let sensors = pmic_sensors(
+            "3V3_SYS_A current(1)=0.123A\n3V3_SYS_V volt(2)=3.31V\nother power(3)=2.0W\nbad current(4)=N/A",
+        );
+        assert_eq!(sensors.len(), 2);
+        assert_eq!(sensors[0].kind, "电流");
+        assert_eq!(sensors[0].value, 0.123);
+        assert_eq!(sensors[1].kind, "电压");
     }
 }

@@ -281,8 +281,6 @@ impl Collector {
         }));
         let firmware = self.vcgencmd.poll();
         sensors.extend(firmware.sensors.iter().cloned());
-        let mut notes = self.notes.clone();
-        notes.extend(firmware.details.iter().cloned());
         self.previous = now;
         Snapshot {
             at: now,
@@ -307,7 +305,7 @@ impl Collector {
             disks,
             gpus,
             sensors,
-            notes,
+            notes: self.notes.clone(),
             smart: self.smart.state(),
             tpm: self.tpm.clone(),
             buses: self.buses.sample(),

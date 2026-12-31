@@ -1397,7 +1397,7 @@ impl App {
             .notes
             .iter()
             .filter(|note| {
-                !["温度传感器:", "网络:", "磁盘:"]
+                !["温度传感器:", "网络:", "磁盘:", "树莓派:"]
                     .iter()
                     .any(|prefix| note.starts_with(prefix))
             })
@@ -1971,7 +1971,7 @@ impl App {
         for note in data
             .notes
             .iter()
-            .filter(|note| note.starts_with("温度传感器:") || note.starts_with("树莓派:"))
+            .filter(|note| note.starts_with("温度传感器:"))
         {
             wrapped_rows(
                 note,
@@ -2657,7 +2657,7 @@ mod tests {
             disks: vec![],
             gpus: vec![],
             sensors: vec![],
-            notes: vec!["GPU: 设备枚举失败".into()],
+            notes: vec!["GPU: 设备枚举失败".into(), "树莓派: 固件查询失败".into()],
             smart: Default::default(),
             tpm: Default::default(),
             buses: Default::default(),
@@ -2667,6 +2667,7 @@ mod tests {
         assert!(!text.contains("GPU · 图形处理器"));
         assert!(!anchors.iter().any(|(key, _)| *key == 'g'));
         assert!(text.contains("GPU: 设备枚举失败"));
+        assert!(!text.contains("树莓派:"));
 
         app.snapshot.as_mut().unwrap().gpus.push(crate::model::Gpu {
             id: "gpu0".into(),
