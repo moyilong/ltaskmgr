@@ -1855,28 +1855,34 @@ impl App {
         }
         if !cpu.vulnerabilities.is_empty() {
             sections.push((rows.len(), "漏洞与缓解 · 操作系统报告"));
-        }
-        for (name, status) in &cpu.vulnerabilities {
-            let style = if status.starts_with("Vulnerable")
-                || status.contains("未启用")
-                || status == "未知"
-            {
-                Style::Warning
-            } else {
-                Style::Normal
-            };
-            // Wrap complete kernel status text instead of clipping mitigation details.
-            let mut text = format!("{name}：");
-            for word in status.split_whitespace() {
-                if !text.is_empty() && text.width() + word.width() + 1 > width.saturating_sub(4) {
-                    rows.push(line(std::mem::take(&mut text), style));
+            let name_width = width.saturating_sub(32).clamp(16, 30);
+            rows.push(line(
+                format!("{} 状态 / 缓解措施", fit("漏洞", name_width)),
+                Style::Header,
+            ));
+            for (name, status) in &cpu.vulnerabilities {
+                let style = if status.starts_with("Vulnerable")
+                    || status.contains("未启用")
+                    || status == "未知"
+                {
+                    Style::Warning
+                } else {
+                    Style::Normal
+                };
+                let status_width = width.saturating_sub(name_width + 5).max(1);
+                let mut status_rows = Vec::new();
+                wrapped_rows(status, status_width, style, &mut status_rows);
+                for (index, status_row) in status_rows.into_iter().enumerate() {
+                    rows.push(line(
+                        format!(
+                            "{} {}",
+                            fit(if index == 0 { name } else { "" }, name_width),
+                            status_row.text
+                        ),
+                        style,
+                    ));
                 }
-                if !text.is_empty() {
-                    text.push(' ');
-                }
-                text.push_str(word);
             }
-            rows.push(line(text, style));
         }
         let no_tpm =
             data.tpm.notes.iter().any(|note| {
@@ -1937,36 +1943,48 @@ impl App {
         let mut rows = Vec::new();
         if data.sensors.is_empty() {
             rows.push(line("暂无传感器数据", Style::Muted));
-        }
-        for sensor in &data.sensors {
-            let exceeded = sensor.limit.is_some_and(|limit| sensor.value >= limit);
-            let gauge = sensor
-                .limit
-                .filter(|v| *v > 0.0)
-                .map(|limit| {
-                    format!(
-                        "{} 上限 {limit:.1} {}",
-                        bar(sensor.value / limit * 100.0, 12),
-                        sensor.unit
-                    )
-                })
-                .unwrap_or_default();
+        } else {
+            let name_width = width.saturating_sub(36).clamp(12, 32);
             rows.push(line(
                 format!(
-                    "{} {} {:>8.2} {:<3}  {} {}",
-                    fit(sensor.kind, 4),
-                    fit(&sensor.name, width.saturating_sub(54).max(12)),
-                    sensor.value,
-                    sensor.unit,
-                    gauge,
-                    if exceeded { "! 超限" } else { "" }
+                    "{} {} {} 上限 / 状态",
+                    fit("类型", 6),
+                    fit("名称", name_width),
+                    fit("当前值", 12)
                 ),
-                if exceeded {
-                    Style::Warning
-                } else {
-                    Style::Normal
-                },
+                Style::Header,
             ));
+            for sensor in &data.sensors {
+                let exceeded = sensor.limit.is_some_and(|limit| sensor.value >= limit);
+                let gauge = sensor
+                    .limit
+                    .filter(|v| *v > 0.0)
+                    .map(|limit| {
+                        let limit_text = format!("上限 {limit:.1} {}", sensor.unit);
+                        if width >= 80 {
+                            format!("{} {limit_text}", bar(sensor.value / limit * 100.0, 12))
+                        } else {
+                            limit_text
+                        }
+                    })
+                    .unwrap_or_else(|| "N/A".into());
+                let detail_width = width.saturating_sub(6 + name_width + 12 + 3);
+                let detail = format!("{}{}", if exceeded { "! 超限 " } else { "" }, gauge);
+                rows.push(line(
+                    format!(
+                        "{} {} {} {}",
+                        fit(sensor.kind, 6),
+                        fit(&sensor.name, name_width),
+                        fit(&format!("{:.2} {}", sensor.value, sensor.unit), 12),
+                        fit(&detail, detail_width)
+                    ),
+                    if exceeded {
+                        Style::Warning
+                    } else {
+                        Style::Normal
+                    },
+                ));
+            }
         }
         for note in data
             .notes
