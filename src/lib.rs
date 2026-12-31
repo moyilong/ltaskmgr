@@ -1,6 +1,7 @@
 //! Shared collection library and C ABI for LTaskMgr.
 pub mod buses;
 pub mod collector;
+mod embedded_ids;
 pub mod ffi;
 #[cfg(any(target_os = "linux", test))]
 mod gpu_dbus;

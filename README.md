@@ -21,15 +21,15 @@ Rust 编写的**控制台任务管理器（TUI）**，支持 Linux、Windows 和
 
 系统资源页按 CPU（含核心明细）、内存（含交换空间）和 GPU 分框显示；传感器、网卡、硬盘各有独立 Tab，SMART 位于硬盘页。各页独立保留滚动位置。曲线采用 Braille 字符的 2×4 点阵连接真实采样点，在终端列之间做线性插值；暂停、缺失读数和长时间中断保持断线，启动前的历史区域保持空白。
 
-总线页通过 Linux sysfs、Windows Configuration Manager 和 macOS IOKit 读取设备树，不调用 lspci、lsusb 或 system_profiler。Linux 型号优先读取设备属性，再查询系统已有 pci.ids / usb.ids。拓扑与链路信息每 10 秒刷新一次；PCIe 当前值与最大能力分别读取，不把设备能力当作当前协商状态。Linux/Windows 读取系统导出的 PCIe 链路属性；macOS 当前只接入设备树和身份属性。缺失字段显示 N/A，未知型号不猜测。JSONL 与 C ABI 的 `buses` 字段同步提供这些数据。
+总线页通过 Linux sysfs、Windows Configuration Manager 和 macOS IOKit 读取设备树，不调用 lspci、lsusb 或 system_profiler。Linux 型号优先读取设备属性，再查询构建时嵌入的 pci.ids / usb.ids。拓扑与链路信息每 10 秒刷新一次；PCIe 当前值与最大能力分别读取，不把设备能力当作当前协商状态。Linux/Windows 读取系统导出的 PCIe 链路属性；macOS 当前只接入设备树和身份属性。缺失字段显示 N/A，未知型号不猜测。JSONL 与 C ABI 的 `buses` 字段同步提供这些数据。
 
 总线树支持展开/折叠：`↑↓` 选择节点，`←` 折叠（已折叠时返回父节点），`→` 展开（已展开时进入子节点），`Enter` 切换，`c` 全部折叠，`e` 全部展开。按 `a` 查看全部、`p` 单独查看 PCI/PCIe、`u` 单独查看 USB；筛选保留各视图的选择和共用折叠状态。PCI/PCIe 筛选依据系统报告的 PCI 总线类型，未报告 PCIe 链路属性的设备不擅自标成 PCIe。折叠会隐藏该节点的详情与子设备；展开状态按设备 ID 保留，刷新和切换 Tab 不重置。按 `/` 搜索名称、型号、ID、驱动、类型或 PCIe 信息，支持中文和大小写不敏感的子串匹配。搜索时保留筛选结果内匹配项的父节点并临时展开路径；`Enter` 完成输入，`Esc` 清除搜索并恢复原折叠状态。
 
 网络按网卡名称分别显示，每张网卡都有独立速率和 60 秒历史曲线；左侧标注 **RX · 接收**，右侧标注 **TX · 发送**，纵轴按该网卡的数据自动缩放。接口顺序变化不影响曲线归属，接口移除后清除对应历史。
 
-连接速率使用 bit/s、Mbit/s、Gbit/s，与实际吞吐量的 B/s 分开显示。厂商按 MAC OUI 查询，本地管理或随机 MAC 不推断硬件厂商。内置少量常见 OUI，自动读取系统 IEEE/manuf 数据库；也可将 oui.csv、oui.txt 或 manuf 放在程序旁，或用环境变量 LTASKMGR_OUI_DB 指定本地数据库。支持 IEEE MA-L / MA-M / MA-S 最长前缀匹配；无匹配时显示未知，不发送 MAC 到在线查询服务。
+连接速率使用 bit/s、Mbit/s、Gbit/s，与实际吞吐量的 B/s 分开显示。厂商按 MAC OUI 查询，本地管理或随机 MAC 不推断硬件厂商。IEEE MA-L / MA-M / MA-S 数据在构建时下载并嵌入程序，支持最长前缀匹配；无匹配时显示未知，不发送 MAC 到在线查询服务。
 
-内存型号（料号）、速率和容量通过 Windows 固件表、Linux SMBIOS 表或 macOS IOKit 获取，不调用 dmidecode、WMI 命令或 system_profiler。每条内存按“DIMM x  速率：XXX MT/s  型号：XXX  容量：XXX”显示，缺失字段显示 N/A。SMBIOS 优先显示配置速率（MT/s），其次显示标称速率；容量按每条内存的实际报告值读取，支持扩展容量字段，不用总内存平均推算。Linux 固件表可能需要适当读取权限。
+内存型号（料号）、速率和容量通过 Windows 固件表、Linux SMBIOS 表或 macOS IOKit 获取，不调用 dmidecode、WMI 命令或 system_profiler。系统信息页按内存条、速率、型号和容量分列显示，窄窗口下逐项显示，缺失字段显示 N/A。SMBIOS 优先显示配置速率（MT/s），其次显示标称速率；容量按每条内存的实际报告值读取，支持扩展容量字段，不用总内存平均推算。Linux 固件表可能需要适当读取权限。
 
 CPU 信息使用现有系统采集和 Rust 原生指令检测，不增加依赖包或外部命令。Linux 漏洞状态直接读取内核 vulnerabilities 目录，展示该内核实际公开的条目。Windows 使用原生系统查询读取 Spectre v2 / Meltdown 缓解状态；查询未返回任何项目时隐藏整个“漏洞与缓解”区域。macOS 暂未接入该状态，因此也隐藏此区域；不通过型号猜测安全性。显示缓解状态不等同于安全审计。
 
@@ -39,7 +39,7 @@ Linux GPU 后台尝试通过系统 D-Bus 查询 switcheroo-control，读取 GPU 
 
 Linux 检测到 `vcgencmd` 时，传感器页后台读取树莓派固件可提供的频率、电压和 PMIC 电流读数。不同设备与固件支持的项目不同；不可用的读数保持缺测，不在系统资源页显示固件采集状态。每次查询有超时，最多每 5 秒启动一轮，不需要安装依赖或提权。
 
-Linux 还会直接枚举 DRM/sysfs 的 card 和 render 节点，按 PCI 地址合并，补齐 Intel i915/xe 等设备，包含 Arc A770。显卡列表不依赖 Vulkan、D-Bus 或利用率指标可用；温度关联该设备自身的 hwmon 目录，避免混用多张显卡的读数。型号优先使用本地 pci.ids；驱动未导出的使用率或显存显示 N/A，不以零代替。
+Linux 还会直接枚举 DRM/sysfs 的 card 和 render 节点，按 PCI 地址合并，补齐 Intel i915/xe 等设备，包含 Arc A770。显卡列表不依赖 Vulkan、D-Bus 或利用率指标可用；温度关联该设备自身的 hwmon 目录，避免混用多张显卡的读数。型号优先使用嵌入的 pci.ids；驱动未导出的使用率或显存显示 N/A，不以零代替。
 
 Linux 磁盘按真实块设备的主、次设备号区分，包含整盘、分区和 device-mapper 设备；同一设备的多个挂载点、bind mount 和设备别名合并展示，I/O 只读取一次。硬盘页将 NVMe 分区排在所属整盘下方，以树形缩进显示，整盘和分区保留各自的 I/O 曲线。未挂载设备仍显示设备容量与 I/O；文件系统容量和剩余空间单独展示，不把未挂载设备视为全部空闲。挂载点变化不重置设备曲线，设备重新插入或计数器重置时不产生速率尖峰。
 
@@ -65,6 +65,7 @@ cargo build --release --locked
 - Alpine 源码构建：安装 `gcc`（`apk add --no-cache gcc`）。即使最终 CLI 静态链接，编译期的 Rust proc-macro 仍需链接 `libgcc_s.so`；只有运行库 `libgcc_s.so.1` 不够。
 - macOS：需要 Xcode Command Line Tools (`xcode-select --install`)。
 - Windows：使用 MSVC Rust 工具链和 Visual Studio Build Tools 的 C++ 桌面开发组件。推荐 Windows Terminal / PowerShell；程序启动后会启用 UTF-8 和 VT 输出，退出时恢复原设置。
+- 构建时需要 `curl` 和网络连接，以下载 PCI IDs、USB IDs 与 IEEE OUI 数据并嵌入程序。离线构建可设置 `LTASKMGR_IDS_DIR` 指向包含 `pci.ids`、`usb.ids`、`oui.csv`、`mam.csv`、`oui36.csv` 的目录；运行时不读取这些文件。
 - 建议终端尺寸 **100 × 30** 或更大；最低 **60 × 16**。使用支持中文和方块字符的等宽终端字体。
 
 ```sh

@@ -1,48 +1,16 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 
 pub struct Database(HashMap<(u32, u64), String>);
 
 impl Database {
     pub fn new() -> Self {
         let mut db = Self(HashMap::new());
-        // A small offline fallback; a local IEEE/manuf database expands coverage.
-        for (prefix, name) in [
-            ("000569", "VMware, Inc."),
-            ("000C29", "VMware, Inc."),
-            ("001C14", "VMware, Inc."),
-            ("005056", "VMware, Inc."),
-            ("00155D", "Microsoft Corporation"),
-            ("001C42", "Parallels, Inc."),
-            ("00163E", "Xensource, Inc."),
-            ("080027", "PCS Systemtechnik GmbH"),
-            ("001B21", "Intel Corporate"),
-            ("00E04C", "REALTEK SEMICONDUCTOR CORP."),
+        for text in [
+            crate::embedded_ids::OUI_MA_L,
+            crate::embedded_ids::OUI_MA_M,
+            crate::embedded_ids::OUI_MA_S,
         ] {
-            db.insert(prefix, name);
-        }
-        let mut paths: Vec<PathBuf> = [
-            "/usr/share/ieee-data/oui.txt",
-            "/usr/share/misc/oui.txt",
-            "/usr/share/hwdata/oui.txt",
-            "/usr/share/wireshark/manuf",
-            "/usr/share/nmap/nmap-mac-prefixes",
-        ]
-        .map(PathBuf::from)
-        .into();
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(parent) = exe.parent()
-        {
-            paths.extend(["oui.txt", "oui.csv", "manuf"].map(|name| parent.join(name)));
-        }
-        if let Some(path) = std::env::var_os("LTASKMGR_OUI_DB") {
-            paths.push(path.into());
-        }
-        for path in paths {
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() <= 16 * 1024 * 1024)
-                && let Ok(text) = std::fs::read_to_string(path)
-            {
-                db.parse(&text);
-            }
+            db.parse(text);
         }
         db
     }

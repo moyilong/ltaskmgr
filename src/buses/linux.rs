@@ -39,17 +39,10 @@ fn ids(text: &str) -> HashMap<(u16, u16), String> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn read() -> State {
-    let database = |filename| {
-        ["/usr/share/hwdata", "/usr/share/misc", "/usr/share"]
-            .into_iter()
-            .find_map(|dir| fs::read_to_string(Path::new(dir).join(filename)).ok())
-            .map(|s| ids(&s))
-            .unwrap_or_default()
-    };
     read_root(
         Path::new("/sys/bus"),
-        &database("pci.ids"),
-        &database("usb.ids"),
+        &ids(crate::embedded_ids::PCI),
+        &ids(crate::embedded_ids::USB),
     )
 }
 

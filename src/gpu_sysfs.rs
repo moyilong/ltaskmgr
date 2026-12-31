@@ -12,16 +12,8 @@ pub struct Probe {
 impl Probe {
     #[cfg(target_os = "linux")]
     pub fn new() -> Self {
-        let text = [
-            "/usr/share/hwdata/pci.ids",
-            "/usr/share/misc/pci.ids",
-            "/usr/share/pci.ids",
-        ]
-        .into_iter()
-        .find_map(|path| fs::read_to_string(path).ok())
-        .unwrap_or_default();
         Self {
-            models: pci_models(&text),
+            models: pci_models(crate::embedded_ids::PCI),
         }
     }
 
