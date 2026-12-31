@@ -88,12 +88,7 @@ Linux/macOS 可运行 `sh scripts/install.sh`，Windows 可运行 `.\scripts\ins
 
 ## Tag 发布
 
-提交并推送发布工作流后，创建与 Cargo.toml 中 version 完全一致、带 v 前缀的 tag 即可发布。例如当前版本为 0.3.0：
-
-```sh
-git tag v0.3.0
-git push origin v0.3.0
-```
+修改 `Cargo.toml` 的包版本并推送到 `main` 后，`.github/workflows/tag-version.yml` 会核对 Cargo 元数据，在版本确实变化且对应 tag 不存在时自动创建并推送 `v版本号` tag，然后启动发布工作流。已有 tag 不会被移动；若需要重跑发布任务，应重跑对应工作流。手动推送与版本匹配的 tag 仍可启动发布。
 
 `.github/workflows/release.yml` 会校验版本，并分别在原生 runner 上执行格式检查、Clippy、测试和 release 构建，生成以下产物：
 
@@ -108,7 +103,7 @@ git push origin v0.3.0
 
 GNU Linux、macOS 和 Windows 压缩包包含可执行文件、监控动态库、C 头文件、调用示例和文档，Windows 还包含 MSVC 导入库，名称为 ltaskmgr-v版本号-目标平台；musl 归档提供静态 CLI。发布前会编译运行真实 C 调用示例，并在干净 Linux 容器中安装验证 DEB/RPM/APK。所有平台成功后，CI 根据实际归档生成 Homebrew formula、WinGet 清单与 SHA256SUMS.txt，上传全部文件后正式发布 GitHub Release。带预发布版本号的 tag（如 v0.3.0-rc.1）会标记为 Pre-release，Cargo.toml 也必须使用同一版本号。失败任务可重新运行，不需要移动 tag。
 
-发布使用 GitHub 自动提供的 GITHUB_TOKEN；只有发布任务请求 contents: write 权限，无需配置额外 token。普通分支和 PR 检查打包生成器，tag 工作流构建并发布包。Homebrew tap 与 WinGet 公共仓库需另外提交生成文件，详见 [打包与分发](docs/packaging.md)，包括安装命令、glibc 基线和本地验证方式。
+自动打 tag 的工作流使用 GitHub 自动提供的 `GITHUB_TOKEN` 写入 tag 并显式调度发布工作流；发布任务也使用该 token 创建 Release，无需额外 token。普通分支和 PR 检查打包生成器。Homebrew tap 与 WinGet 公共仓库需另外提交生成文件，详见 [打包与分发](docs/packaging.md)，包括安装命令、glibc 基线和本地验证方式。
 
 ## 快捷键
 

@@ -110,6 +110,7 @@ git diff --check
 ## 打包与发布
 
 - [.github/workflows/release.yml](.github/workflows/release.yml) 的 tag 必须与 Cargo 包版本一致。开发版本和发布版本以 Cargo 元数据为准，不在多个地方维护独立版本号。
+- `main` 上 `Cargo.toml` 包版本变化时，由 [.github/workflows/tag-version.yml](.github/workflows/tag-version.yml) 创建并推送对应 `v版本号` tag，再显式调度发布工作流；已有 tag 不移动，Cargo 版本未变时不打 tag。手动推送匹配的 tag 仍可发布。`GITHUB_TOKEN` 推送的 tag 不应依赖普通 push 事件触发下游工作流。
 - [scripts/package-release.ps1](scripts/package-release.ps1) 生成 nFPM 规格、Homebrew formula 与 WinGet 清单；归档路径、架构和 SHA256 必须对应实际构建产物，缺失产物应失败，不填占位哈希。
 - APK 指 Alpine 包，使用静态 musl CLI；DEB/RPM 使用 GNU 构建并声明相应 glibc 基线。保留包内 CLI、动态库、头文件和文档的归属约定。
 - Homebrew/WinGet 元数据生成与向 tap/公共仓库提交是不同步骤。准备发布文件不等于已经发布；推送 tag、Release 或外部仓库提交须属于用户已授权范围。

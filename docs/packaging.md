@@ -6,7 +6,7 @@
 
 发布工作流在生成 `SHA256SUMS.txt` 后，将 GitHub Release 的同一批文件同步到 RustFS 的 `public-lfs` bucket，键前缀为 `ltaskmgr/<tag>/`（例如 `ltaskmgr/v1.2.3/`）。上传完成后写入 `ltaskmgr/latest`，其文本内容为本次发布的 tag（例如 `v1.2.3`）。工作流需要配置仓库 Secrets：`S3_ENDPOINT`（含协议的 S3 API 地址）、`S3_ACCESS_KEY` 和 `S3_ACCESS_SECRET`。同步失败会使发布任务失败；上传使用 S3 路径式寻址。
 
-发布入口是 `.github/workflows/release.yml`。推送与 `Cargo.toml` 一致的 `v版本号` tag 后，CI 构建、测试并向 GitHub Release 上传以下产物。
+发布入口是 `.github/workflows/release.yml`。`main` 上的 `Cargo.toml` 包版本发生变化后，`.github/workflows/tag-version.yml` 自动创建并推送一致的 `v版本号` tag，随后显式调度发布工作流；手动推送匹配的 tag 也可触发发布。CI 构建、测试并向 GitHub Release 上传以下产物。自动工作流需要仓库允许 `GITHUB_TOKEN` 写入 tag 和调度 Actions 工作流；已有 tag 不会被覆盖。
 
 | 渠道 | 架构 | 产物 |
 | --- | --- | --- |
