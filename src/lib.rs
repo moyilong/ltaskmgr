@@ -11,6 +11,8 @@ mod gpu_temperature;
 mod hardware;
 pub mod hardware_info;
 pub mod json;
+#[cfg(windows)]
+mod libre_hardware_monitor;
 #[cfg(any(target_os = "linux", test))]
 mod linux_disks;
 pub mod model;

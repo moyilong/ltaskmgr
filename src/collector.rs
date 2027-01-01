@@ -69,6 +69,8 @@ pub struct Collector {
     #[cfg(target_os = "linux")]
     gpu_sysfs: crate::gpu_sysfs::Probe,
     vcgencmd: crate::vcgencmd::Monitor,
+    #[cfg(windows)]
+    libre_hardware_monitor: crate::libre_hardware_monitor::Monitor,
 }
 
 impl Collector {
@@ -115,6 +117,8 @@ impl Collector {
             #[cfg(target_os = "linux")]
             gpu_sysfs: crate::gpu_sysfs::Probe::new(),
             vcgencmd: crate::vcgencmd::Monitor::new(),
+            #[cfg(windows)]
+            libre_hardware_monitor: crate::libre_hardware_monitor::Monitor::new(),
         })
     }
 
@@ -283,6 +287,8 @@ impl Collector {
         }));
         let firmware = self.vcgencmd.poll();
         sensors.extend(firmware.sensors.iter().cloned());
+        #[cfg(windows)]
+        crate::libre_hardware_monitor::merge(&mut sensors, self.libre_hardware_monitor.poll());
         self.previous = now;
         Snapshot {
             at: now,
