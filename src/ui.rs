@@ -1634,25 +1634,95 @@ impl App {
             if data.disks.is_empty() {
                 rows.push(line("未发现可读取的磁盘设备", Style::Muted));
             }
+            let mut seen_disk = false;
             for (disk_index, branch) in disk_display_order(&data.disks) {
+                if branch.is_empty() {
+                    if seen_disk {
+                        rows.push(line("─".repeat(width), Style::Muted));
+                    }
+                    seen_disk = true;
+                }
                 let disk = &data.disks[disk_index];
                 let detail_indent = if branch.is_empty() { "" } else { "    " };
+                let smart = (!disk_is_partition(disk, &data.disks))
+                    .then(|| {
+                        data.smart
+                            .devices
+                            .iter()
+                            .find(|smart| smart_matches_disk(&smart.path, &disk.name))
+                    })
+                    .flatten();
+                let model = smart
+                    .map(|device| device.model.trim())
+                    .filter(|model| !model.is_empty())
+                    .unwrap_or("N/A");
                 rows.push(line(
-                    if disk.mount.is_empty() {
-                        format!("{branch}{}", disk.name)
-                    } else {
-                        format!("{branch}{} → {}", disk.name, disk.mount)
-                    },
+                    format!(
+                        "{branch}{}  容量 {}  型号 {}",
+                        disk.name,
+                        disk.capacity
+                            .map(|size| bytes(size as f64))
+                            .unwrap_or_else(|| "N/A".into()),
+                        model
+                    ),
                     if self.disk_selected.as_deref() == Some(&disk.name) {
                         Style::Selected
                     } else {
                         Style::Purple
                     },
                 ));
-                if let Some(capacity) = disk.capacity {
+                wrapped_rows(
+                    &format!(
+                        "{detail_indent}读 {}  写 {}  IOPS 读 {} / 写 {}  空闲 {}",
+                        speed(disk.read),
+                        speed(disk.write),
+                        disk.read_iops
+                            .map(|value| format!("{value:.1}"))
+                            .unwrap_or_else(|| "N/A".into()),
+                        disk.write_iops
+                            .map(|value| format!("{value:.1}"))
+                            .unwrap_or_else(|| "N/A".into()),
+                        disk.busy
+                            .map(|value| format!("{:.1}%", 100.0 - value))
+                            .unwrap_or_else(|| "N/A".into())
+                    ),
+                    width,
+                    Style::Normal,
+                    &mut rows,
+                );
+                if let Some(smart) = smart {
+                    if matches!(
+                        smart.health,
+                        crate::smart::Health::Warning | crate::smart::Health::Failed
+                    ) {
+                        wrapped_rows(
+                            &format!("{detail_indent}SMART ⚠ 健康状态：{}", smart.health.label()),
+                            width,
+                            Style::Critical,
+                            &mut rows,
+                        );
+                    }
+                    for alert in smart_alerts(smart) {
+                        wrapped_rows(
+                            &format!("{detail_indent}SMART ⚠ {alert}"),
+                            width,
+                            Style::Critical,
+                            &mut rows,
+                        );
+                    }
+                    if let Some(error) = &smart.error {
+                        wrapped_rows(
+                            &format!("{detail_indent}SMART 查询失败：{error}"),
+                            width,
+                            Style::Warning,
+                            &mut rows,
+                        );
+                    }
+                }
+                if !disk.mount.is_empty() {
                     rows.push(line(
-                        format!("{detail_indent}设备容量 {}", bytes(capacity as f64)),
-                        Style::Normal,
+                        format!("{detail_indent}挂载 {}", disk.mount),
+                        Style::Muted,
                     ));
                 }
                 if let Some((total, free)) = disk.filesystem {
@@ -1672,17 +1742,6 @@ impl App {
                         Style::Muted,
                     ));
                 }
-                rows.push(line(
-                    format!(
-                        "{detail_indent}读 {}  写 {}   {}",
-                        speed(disk.read),
-                        speed(disk.write),
-                        disk.busy
-                            .map(|v| format!("活动 {v:.1}% / 空闲 {:.1}%", 100.0 - v))
-                            .unwrap_or_else(|| "活动率 N/A".into())
-                    ),
-                    Style::Muted,
-                ));
                 let points = self.history.buckets(
                     &format!("disk:{}", disk.id),
                     data.at,
@@ -1696,31 +1755,6 @@ impl App {
                     format!("{detail_indent}读写合计 · 图纵轴 0–{}/s", bytes(max)),
                     Style::Muted,
                 ));
-                if !disk_is_partition(disk, &data.disks) {
-                    for smart in data
-                        .smart
-                        .devices
-                        .iter()
-                        .filter(|smart| smart_matches_disk(&smart.path, &disk.name))
-                    {
-                        rows.push(line(
-                            format!("{detail_indent}坏块与寿命 · SMART 摘要"),
-                            Style::Header,
-                        ));
-                        for alert in smart_alerts(smart) {
-                            rows.push(line(format!("{detail_indent}⚠ {alert}"), Style::Critical));
-                        }
-                        rows.extend(
-                            smart_reliability_rows(
-                                smart,
-                                label_width,
-                                width.saturating_sub(detail_indent.len()),
-                            )
-                            .into_iter()
-                            .map(|row| line(format!("{detail_indent}{}", row.text), row.style)),
-                        );
-                    }
-                }
             }
             for smart in &data.smart.devices {
                 if !data
@@ -1728,6 +1762,10 @@ impl App {
                     .iter()
                     .any(|disk| smart_matches_disk(&smart.path, &disk.name))
                 {
+                    if seen_disk {
+                        rows.push(line("─".repeat(width), Style::Muted));
+                    }
+                    seen_disk = true;
                     rows.push(line(
                         format!("SMART 设备 · {} · {}", smart.model, smart.path),
                         if self.disk_selected.as_deref() == Some(&smart.path) {
@@ -1780,6 +1818,7 @@ impl App {
             if let Some(error) = &disk.error {
                 rows.push(line(error, Style::Warning));
             }
+            rows.extend(smart_reliability_rows(disk, label_width, width));
             let half_width = width.saturating_sub(4) / 2;
             let value_width = disk
                 .values
@@ -2579,7 +2618,7 @@ mod tests {
     }
 
     #[test]
-    fn disk_page_puts_smart_summary_below_its_chart_and_opens_detail_on_enter() {
+    fn disk_page_shows_compact_metrics_and_opens_detail_on_enter() {
         let mut app = App::new(Duration::from_secs(1));
         app.update(Snapshot {
             at: std::time::Instant::now(),
@@ -2595,6 +2634,12 @@ mod tests {
             processes: vec![],
             disks: vec![Disk {
                 name: "/dev/sda".into(),
+                capacity: Some(1_000_000_000),
+                read: Some(1_024.0),
+                write: Some(2_048.0),
+                read_iops: Some(12.5),
+                write_iops: Some(3.0),
+                busy: Some(25.0),
                 ..Default::default()
             }],
             gpus: vec![],
@@ -2617,31 +2662,33 @@ mod tests {
             buses: Default::default(),
         });
         let (rows, _) = app.disks(80);
-        let summary = rows
+        let header = rows
             .iter()
-            .position(|row| row.text.contains("坏块与寿命"))
+            .position(|row| row.text.contains("/dev/sda") && row.text.contains("型号 test"))
+            .unwrap();
+        let metrics = rows
+            .iter()
+            .position(|row| row.text.contains("IOPS 读 12.5 / 写 3.0"))
+            .unwrap();
+        let alert = rows
+            .iter()
+            .position(|row| row.text.contains("SMART ⚠ 温度过高"))
             .unwrap();
         let chart = rows
             .iter()
             .position(|row| row.text.contains("读写合计 · 图纵轴"))
             .unwrap();
-        assert!(summary > chart);
-        assert!(
-            rows[summary..]
-                .iter()
-                .any(|row| row.text.contains("纠正坏块数量"))
-        );
-        assert!(
-            rows[summary..]
-                .iter()
-                .any(|row| row.text.contains("温度过高"))
-        );
+        assert!(rows[header].text.contains("容量"));
+        assert!(rows[metrics].text.contains("空闲 75.0%"));
+        assert!(header < metrics && metrics < alert && alert < chart);
+        assert!(!rows.iter().any(|row| row.text.contains("坏块与寿命")));
         assert!(!rows.iter().any(|row| row.text.contains("物理磁盘详情")));
         app.input(Key::Char('5'), 80, 30);
         app.input(Key::Enter, 80, 30);
         let detail = app.disks(80).0;
         assert!(detail.iter().any(|row| row.text.contains("物理磁盘详情")));
         assert!(detail.iter().any(|row| row.text.contains("健康")));
+        assert!(detail.iter().any(|row| row.text.contains("纠正坏块数量")));
         app.input(Key::Escape, 80, 30);
         assert!(app.disk_detail.is_none());
     }
@@ -2705,9 +2752,19 @@ mod tests {
             .unwrap();
         assert!(whole < alert && alert < partition && partition < next);
         assert!(
+            !rows[whole..partition]
+                .iter()
+                .any(|row| row.text.contains("────"))
+        );
+        assert!(
+            rows[partition..next]
+                .iter()
+                .any(|row| row.text.contains("────"))
+        );
+        assert!(
             !rows[partition..next]
                 .iter()
-                .any(|row| row.text.contains("坏块与寿命") || row.text.contains("温度过高"))
+                .any(|row| row.text.contains("SMART ⚠") || row.text.contains("温度过高"))
         );
         app.input(Key::Char('5'), 80, 30);
         assert_eq!(app.disk_selected.as_deref(), Some("/dev/nvme1n1"));

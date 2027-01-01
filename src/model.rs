@@ -27,6 +27,8 @@ pub struct Disk {
     pub filesystem: Option<(u64, u64)>,
     pub read: Option<f64>,
     pub write: Option<f64>,
+    pub read_iops: Option<f64>,
+    pub write_iops: Option<f64>,
     pub busy: Option<f64>,
 }
 

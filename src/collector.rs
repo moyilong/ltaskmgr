@@ -185,6 +185,8 @@ impl Collector {
                             filesystem: Some((d.total_space(), d.available_space())),
                             read: Some(rate(io.read_bytes, 0, elapsed)),
                             write: Some(rate(io.written_bytes, 0, elapsed)),
+                            read_iops: None,
+                            write_iops: None,
                             busy: None,
                         }
                     })

@@ -7,6 +7,8 @@ struct Counters {
     name: String,
     read: u64,
     written: u64,
+    read_ops: u64,
+    write_ops: u64,
     busy: u64,
 }
 
@@ -26,6 +28,8 @@ fn diskstats(text: &str) -> Vec<Counters> {
                 // Linux diskstats sectors are always 512 bytes, including 4Kn disks.
                 read: f.get(5)?.parse::<u64>().ok()?.checked_mul(512)?,
                 written: f.get(9)?.parse::<u64>().ok()?.checked_mul(512)?,
+                read_ops: f.get(3)?.parse().ok()?,
+                write_ops: f.get(7)?.parse().ok()?,
                 busy: f.get(12)?.parse().ok()?,
             })
         })
@@ -115,6 +119,8 @@ fn make_disk(
         filesystem: usage,
         read: delta(current.read, previous.map(|p| p.read)),
         write: delta(current.written, previous.map(|p| p.written)),
+        read_iops: delta(current.read_ops, previous.map(|p| p.read_ops)),
+        write_iops: delta(current.write_ops, previous.map(|p| p.write_ops)),
         busy: delta(current.busy, previous.map(|p| p.busy)).map(|v| (v / 10.0).clamp(0.0, 100.0)),
     }
 }
@@ -272,6 +278,8 @@ mod tests {
         assert_eq!(disk.filesystem, Some((1000, 400)));
         assert_eq!(disk.read, Some(1024.0));
         assert_eq!(disk.write, Some(2048.0));
+        assert_eq!(disk.read_iops, Some(0.5));
+        assert_eq!(disk.write_iops, Some(0.5));
         assert_eq!(disk.busy, Some(2.5));
         // Mount changes don't reset the device's identity or double its rates.
         let other = make_disk(
@@ -311,13 +319,14 @@ mod tests {
         assert_eq!(disk.filesystem, None);
         assert!(disk.mount.is_empty());
         assert_eq!(disk.read, None);
+        assert_eq!(disk.read_iops, None);
         assert_eq!(disk.busy, None);
     }
 
     #[test]
     fn reset_counters_are_missing_instead_of_spiking() {
         let before = diskstats("8 0 sda 1 0 100 0 1 0 100 0 0 100 0").remove(0);
-        let now = diskstats("8 0 sda 1 0 1 0 1 0 1 0 0 1 0").remove(0);
+        let now = diskstats("8 0 sda 0 0 1 0 0 0 1 0 0 1 0").remove(0);
         let disk = make_disk(
             &now,
             Some(&before),
@@ -328,6 +337,7 @@ mod tests {
             |_| None,
         );
         assert_eq!((disk.read, disk.write, disk.busy), (None, None, None));
+        assert_eq!(disk.read_iops, None);
     }
 
     #[test]
