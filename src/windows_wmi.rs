@@ -1,4 +1,4 @@
-//! Optional, read-only LibreHardwareMonitor WMI sensor source on Windows.
+//! Read-only Windows ACPI thermal zones exposed through the system WMI provider.
 use crate::model::Sensor;
 use serde_json::Value;
 use std::{
@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SCRIPT: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; @(Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor | Select-Object Identifier,Name,SensorType,Value) | ConvertTo-Json -Compress -Depth 3";
+const SCRIPT: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object InstanceName,CurrentTemperature,CriticalTripPoint) | ConvertTo-Json -Compress -Depth 3";
 
 pub struct Monitor {
     receiver: Option<Receiver<Vec<Sensor>>>,
@@ -109,6 +109,12 @@ fn read() -> Vec<Sensor> {
     parse(&String::from_utf8_lossy(&bytes))
 }
 
+fn celsius(raw: &Value) -> Option<f64> {
+    let raw = raw.as_f64()?;
+    let value = raw / 10.0 - 273.15;
+    (value.is_finite() && (-40.0..=150.0).contains(&value)).then_some(value)
+}
+
 fn parse(text: &str) -> Vec<Sensor> {
     let Ok(data) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
         return Vec::new();
@@ -122,7 +128,7 @@ fn parse(text: &str) -> Vec<Sensor> {
     let mut sensors = Vec::new();
     for item in items {
         let Some(id) = item
-            .get("Identifier")
+            .get("InstanceName")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         else {
@@ -131,49 +137,28 @@ fn parse(text: &str) -> Vec<Sensor> {
         if !seen.insert(id.to_owned()) {
             continue;
         }
-        let Some(value) = item
-            .get("Value")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-        else {
+        let Some(value) = item.get("CurrentTemperature").and_then(celsius) else {
             continue;
         };
-        let (kind, unit) = match item.get("SensorType").and_then(Value::as_str) {
-            Some("Temperature") => ("温度", "°C"),
-            Some("Fan") => ("风扇", "RPM"),
-            Some("Voltage") => ("电压", "V"),
-            Some("Current") => ("电流", "A"),
-            Some("Power") => ("功率", "W"),
-            Some("Clock") => ("频率", "MHz"),
-            _ => continue,
-        };
-        let name = item
-            .get("Name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id);
+        let limit = item.get("CriticalTripPoint").and_then(celsius);
+        let clean_id: String = id.chars().filter(|c| !c.is_control()).collect();
         sensors.push(Sensor {
-            name: format!("LibreHardwareMonitor · {id} · {name}"),
-            kind,
+            name: format!("WMI ACPI 热区 · {clean_id}"),
+            kind: "温度",
             value,
-            unit,
-            limit: None,
+            unit: "°C",
+            limit,
         });
     }
     sensors
 }
 
-/// Only collapse readings when their identity is unambiguous.
 pub fn merge(sensors: &mut Vec<Sensor>, extra: &[Sensor]) {
     for sensor in extra {
-        let duplicate = sensors.iter().any(|native| {
-            native.kind == sensor.kind
-                && native.unit == sensor.unit
-                && native.name.eq_ignore_ascii_case(
-                    sensor.name.rsplit_once(" · ").map_or("", |(_, name)| name),
-                )
-        });
-        if !duplicate {
+        if !sensors
+            .iter()
+            .any(|existing| existing.kind == sensor.kind && existing.name == sensor.name)
+        {
             sensors.push(sensor.clone());
         }
     }
@@ -182,31 +167,25 @@ pub fn merge(sensors: &mut Vec<Sensor>, extra: &[Sensor]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn parses_values_and_discards_missing_or_duplicate_ids() {
+    fn converts_acpi_units_and_ignores_invalid_readings() {
         let sensors = parse(
-            r#"[{"Identifier":"/cpu/0/temperature/0","Name":"CPU Package","SensorType":"Temperature","Value":62.5},{"Identifier":"/cpu/0/temperature/0","Name":"CPU Package","SensorType":"Temperature","Value":63},{"Identifier":"/cpu/0/fan/0","Name":"Fan","SensorType":"Fan","Value":1200},{"Identifier":"/cpu/0/temperature/1","Name":"Missing","SensorType":"Temperature","Value":null}]"#,
+            r#"[{"InstanceName":"ACPI\\ThermalZone\\TZ00","CurrentTemperature":3032,"CriticalTripPoint":3732},{"InstanceName":"ACPI\\ThermalZone\\TZ00","CurrentTemperature":3042},{"InstanceName":"ACPI\\ThermalZone\\TZ01","CurrentTemperature":0},{"InstanceName":"ACPI\\ThermalZone\\TZ02","CurrentTemperature":null}]"#,
         );
-        assert_eq!(sensors.len(), 2);
-        assert_eq!(sensors[0].value, 62.5);
-        assert_eq!(sensors[1].unit, "RPM");
+        assert_eq!(sensors.len(), 1);
+        assert!((sensors[0].value - 30.05).abs() < 0.001);
+        assert!((sensors[0].limit.unwrap() - 100.05).abs() < 0.001);
     }
 
     #[test]
-    fn merge_keeps_distinct_sensors_and_prefers_exact_native_label() {
-        let mut native = vec![Sensor {
-            name: "CPU Package".into(),
-            kind: "温度",
-            value: 60.0,
-            unit: "°C",
-            limit: None,
-        }];
+    fn preserves_distinct_thermal_zones() {
         let extra = parse(
-            r#"[{"Identifier":"/cpu/0/temperature/0","Name":"CPU Package","SensorType":"Temperature","Value":61},{"Identifier":"/cpu/0/temperature/1","Name":"CPU Core #1","SensorType":"Temperature","Value":55}]"#,
+            r#"[{"InstanceName":"TZ00","CurrentTemperature":3032},{"InstanceName":"TZ01","CurrentTemperature":3042}]"#,
         );
-        merge(&mut native, &extra);
-        assert_eq!(native.len(), 2);
-        assert_eq!(native[0].value, 60.0);
-        assert!(native[1].name.contains("CPU Core #1"));
+        let mut sensors = Vec::new();
+        merge(&mut sensors, &extra);
+        merge(&mut sensors, &extra);
+        assert_eq!(sensors.len(), 2);
     }
 }

@@ -11,13 +11,13 @@ mod gpu_temperature;
 mod hardware;
 pub mod hardware_info;
 pub mod json;
-#[cfg(windows)]
-mod libre_hardware_monitor;
 #[cfg(any(target_os = "linux", test))]
 mod linux_disks;
 pub mod model;
 mod oui;
 pub mod smart;
+#[cfg(windows)]
+mod windows_wmi;
 // #[path = "tools/tpm.rs"]
 pub mod tpm;
 mod vcgencmd;

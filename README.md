@@ -195,12 +195,12 @@ NVMe 显示关键警告、已用寿命、备用空间、累计读写量、介质
 | 磁盘读写速率 | 支持 | 支持 | 支持 |
 | 磁盘活动 / 空闲时间比例 | `/proc/diskstats` | 当前 N/A | 当前 N/A |
 | SATA / NVMe SMART | 原生 SG_IO / NVMe ioctl | 原生 ATA、SAT / NVMe 存储协议查询 | IOKit SMART；NVMe 内置兼容声明，依赖驱动支持 |
-| 温度 | hwmon；sysinfo thermal 回退 | 系统温度传感器 + WDDM GPU 温度；运行 LibreHardwareMonitor 时可补充传感器 | 系统 SMC / HID 接口，设备依赖 |
-| 电压 / 电流 / 功率 / 风扇 | hwmon 导出时可用 | 运行 LibreHardwareMonitor 且 WMI 可用时支持 | 当前未接入 |
+| 温度 | hwmon；sysinfo thermal 回退 | 系统温度传感器、WDDM GPU 温度及 WMI ACPI 热区，设备依赖 | 系统 SMC / HID 接口，设备依赖 |
+| 电压 / 电流 / 功率 / 风扇 | hwmon 导出时可用 | 系统通用 WMI 未提供可靠读数 | 当前未接入 |
 | 请求结束 / 暂停 / 恢复 | 支持，受权限限制 | 当前不支持 | 支持，受权限限制 |
 | 强制结束 | 支持，受权限限制 | 支持，受权限限制 | 支持，受权限限制 |
 
-基础采集由 `sysinfo` 实现，Linux 扩展读取 `/sys/class/hwmon` 与 `/proc/diskstats`。Windows GPU 温度使用原生 `D3DKMTQueryAdapterInfo` 读取，通过 PCI 地址匹配显卡；支持提供该指标的 NVIDIA、AMD 等驱动。Windows 运行 LibreHardwareMonitor 并提供 `root/LibreHardwareMonitor` WMI 命名空间时，本程序会在后台通过系统 PowerShell 只读查询温度、风扇、电压、电流、功率和频率。相同传感器标识的读数只显示一次；可以确认重复的原生读数优先，无法确认同源的读数保留来源。LibreHardwareMonitor 不可用或退出后，相应读数消失。GPU 能否显示占用和温度取决于硬件与驱动；程序不会安装驱动、自动提权或修改系统配置。缺少某项硬件接口不影响其余页面。
+基础采集由 `sysinfo` 实现，Linux 扩展读取 `/sys/class/hwmon` 与 `/proc/diskstats`。Windows GPU 温度使用原生 `D3DKMTQueryAdapterInfo` 读取，通过 PCI 地址匹配显卡；支持提供该指标的 NVIDIA、AMD 等驱动。Windows 另在后台通过系统 PowerShell 查询 `root/wmi` 的 `MSAcpi_ThermalZoneTemperature`，只展示固件实际导出的 ACPI 热区温度和有效临界阈值；这些读数不等同于 CPU 核心温度。系统通用 WMI 没有可靠的风扇转速、电压、电流或功率接口，因此不会凭空显示这些值。GPU 能否显示占用和温度取决于硬件与驱动；程序不会安装驱动、自动提权或修改系统配置。缺少某项硬件接口不影响其余页面。
 
 CPU 进程占用按整机总算力归一化为 0–100%；进程内存为 RSS，共享页可能重复计数。系统已用内存按总量减可用量计算。磁盘容量的“空闲空间”与设备“空闲时间比例”分别显示。分区/设备 I/O 可能重叠，不进行磁盘全局求和。
 
