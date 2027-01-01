@@ -59,7 +59,7 @@ Invoke-WebRequest -UseBasicParsing https://github.com/moyilong/ltaskmgr/releases
 .\install.ps1
 ```
 
-Linux/macOS 需要 `curl`、`tar` 和 `sha256sum` 或 `shasum`；Windows 使用 PowerShell 5.1/7 与系统 .NET ZIP 支持。脚本按固定版本下载归档和 `SHA256SUMS.txt`，校验通过后才安装；下载、校验或解包失败会保留原有程序。重复运行即可更新，不自动提权、不安装可选工具依赖，也不修改 PATH；将输出的安装目录加入 PATH 即可执行 `ltaskmgr`。卸载时删除安装目录内的 `ltaskmgr` / `ltaskmgr.exe`。
+Linux/macOS 需要 `curl`、`tar` 和 `sha256sum` 或 `shasum`；Windows 使用 PowerShell 5.1/7 与系统 .NET ZIP 支持。安装脚本显示下载与安装进度。发布工作流按月缓存经校验的 PCI、USB 与 IEEE OUI 数据；缓存缺失时构建脚本从源站下载，IEEE 源站不可用时尝试 GitHub 镜像。脚本按固定版本下载归档和 `SHA256SUMS.txt`，校验通过后才安装；下载、校验或解包失败会保留原有程序。重复运行即可更新，不自动提权、不安装可选工具依赖，也不修改 PATH；将输出的安装目录加入 PATH 即可执行 `ltaskmgr`。卸载时删除安装目录内的 `ltaskmgr` / `ltaskmgr.exe`。
 
 可运行 `sh scripts/check-install.sh` 或 Windows 下的 `./scripts/check-install.ps1` 进行离线夹具验证，不访问 GitHub、不安装到真实用户目录；CI 同时覆盖 Linux、macOS 和 Windows。
 

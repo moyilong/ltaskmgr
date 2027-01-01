@@ -5,66 +5,113 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const DATABASES: [(&str, &str); 5] = [
-    ("pci.ids", "https://pci-ids.ucw.cz/v2.2/pci.ids"),
+const DATABASES: [(&str, &[&str]); 5] = [
+    (
+        "pci.ids",
+        &[
+            "https://pci-ids.ucw.cz/v2.2/pci.ids",
+            "https://raw.githubusercontent.com/vcrhonek/hwdata/master/pci.ids",
+        ],
+    ),
     (
         "usb.ids",
-        "https://raw.githubusercontent.com/vcrhonek/hwdata/master/usb.ids",
+        &["https://raw.githubusercontent.com/vcrhonek/hwdata/master/usb.ids"],
     ),
-    ("oui.csv", "https://standards-oui.ieee.org/oui/oui.csv"),
-    ("mam.csv", "https://standards-oui.ieee.org/oui28/mam.csv"),
+    (
+        "oui.csv",
+        &[
+            "https://standards-oui.ieee.org/oui/oui.csv",
+            "https://raw.githubusercontent.com/uxmansarwar/mac-address-vendor-database/master/data/raw/ma-l.csv",
+        ],
+    ),
+    (
+        "mam.csv",
+        &[
+            "https://standards-oui.ieee.org/oui28/mam.csv",
+            "https://raw.githubusercontent.com/uxmansarwar/mac-address-vendor-database/master/data/raw/ma-m.csv",
+        ],
+    ),
     (
         "oui36.csv",
-        "https://standards-oui.ieee.org/oui36/oui36.csv",
+        &[
+            "https://standards-oui.ieee.org/oui36/oui36.csv",
+            "https://raw.githubusercontent.com/uxmansarwar/mac-address-vendor-database/master/data/raw/ma-s.csv",
+        ],
     ),
 ];
+
+fn valid_ids(name: &str, path: &Path) -> bool {
+    let Ok(data) = fs::read(path) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&data) else {
+        return false;
+    };
+    let (minimum, expected) = match name {
+        "pci.ids" => (500_000, "\t"),
+        "usb.ids" => (300_000, "\t"),
+        "oui.csv" => (2_000_000, "Registry,Assignment,Organization Name"),
+        "mam.csv" | "oui36.csv" => (100_000, "Registry,Assignment,Organization Name"),
+        _ => return false,
+    };
+    data.len() >= minimum && text.contains(expected) && text.ends_with('\n')
+}
+
+fn fetch_ids(name: &str, urls: &[&str], destination: &Path) {
+    let temporary = destination.with_extension(format!("download-{}", std::process::id()));
+    for url in urls {
+        let _ = fs::remove_file(&temporary);
+        let status = Command::new("curl")
+            .args([
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--retry",
+                "1",
+                "--retry-all-errors",
+                "--retry-delay",
+                "2",
+                "--continue-at",
+                "-",
+                "--max-time",
+                "90",
+                "--output",
+            ])
+            .arg(&temporary)
+            .arg(url)
+            .status()
+            .unwrap_or_else(|error| panic!("cannot run curl for {url}: {error}"));
+        if !status.success() || !valid_ids(name, &temporary) {
+            println!("cargo:warning=IDs download failed or was incomplete: {url}");
+            continue;
+        }
+        let _ = fs::remove_file(destination);
+        fs::rename(&temporary, destination).expect("cannot save downloaded IDs database");
+        return;
+    }
+    panic!("cannot download a valid {name} database from any configured source");
+}
 
 fn download_ids(output: &Path) {
     println!("cargo:rerun-if-env-changed=LTASKMGR_IDS_DIR");
     let source = env::var_os("LTASKMGR_IDS_DIR").map(PathBuf::from);
-    for (name, url) in DATABASES {
+    if let Some(source) = &source {
+        fs::create_dir_all(source).expect("cannot create IDs cache directory");
+    }
+    for (name, urls) in DATABASES {
         let destination = output.join(name);
         if let Some(source) = &source {
-            let path = source.join(name);
-            println!("cargo:rerun-if-changed={}", path.display());
-            fs::copy(&path, &destination)
-                .unwrap_or_else(|error| panic!("cannot copy {}: {error}", path.display()));
+            let cached = source.join(name);
+            println!("cargo:rerun-if-changed={}", cached.display());
+            if !valid_ids(name, &cached) {
+                fetch_ids(name, urls, &cached);
+            }
+            fs::copy(&cached, &destination)
+                .unwrap_or_else(|error| panic!("cannot copy {}: {error}", cached.display()));
         } else {
-            let _ = fs::remove_file(&destination);
-            let status = Command::new("curl")
-                .args([
-                    "--fail",
-                    "--location",
-                    "--silent",
-                    "--show-error",
-                    "--retry",
-                    "3",
-                    "--continue-at",
-                    "-",
-                    "--max-time",
-                    "180",
-                    "--output",
-                ])
-                .arg(&destination)
-                .arg(url)
-                .status()
-                .unwrap_or_else(|error| panic!("cannot run curl for {url}: {error}"));
-            assert!(
-                status.success(),
-                "cannot download {url}: curl exited with {status}"
-            );
+            fetch_ids(name, urls, &destination);
         }
-        let data = fs::read(&destination).expect("downloaded IDs database must be readable");
-        let text = std::str::from_utf8(&data).expect("IDs database must be UTF-8");
-        let expected = if name.ends_with(".csv") {
-            "Registry,Assignment,Organization Name"
-        } else {
-            "\t"
-        };
-        assert!(
-            data.len() > 1000 && text.contains(expected),
-            "invalid IDs database: {name}"
-        );
     }
 }
 

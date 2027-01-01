@@ -60,6 +60,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
       BUILD_TARGET: ${{ matrix.target }}
+      LTASKMGR_IDS_DIR: target/ids
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -75,6 +76,14 @@ jobs:
           key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.target }}-cargo-
+      - name: Select monthly IDs cache
+        id: ids-cache-period
+        shell: pwsh
+        run: "Add-Content -Path $env:GITHUB_OUTPUT -Value ('month=' + (Get-Date).ToUniversalTime().ToString('yyyy-MM'))"
+      - uses: actions/cache@v4
+        with:
+          path: target/ids
+          key: ids-v1-${{ runner.os }}-${{ steps.ids-cache-period.outputs.month }}
       - name: Prepare musl C compiler
         if: contains(matrix.target, 'musl')
         shell: bash

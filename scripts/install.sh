@@ -72,7 +72,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 download() {
-    curl --fail --location --silent --show-error --retry 3 \
+    curl --fail --location --progress-bar --show-error --retry 3 \
         --proto '=https' --proto-redir '=https' --output "$2" "$1"
 }
 printf 'Downloading %s\n' "$archive"

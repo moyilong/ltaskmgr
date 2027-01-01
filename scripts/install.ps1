@@ -4,6 +4,7 @@ param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs/ltaskmgr')
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'Continue'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Use install.sh on Linux/macOS.' }
 $arch = $env:PROCESSOR_ARCHITEW6432
@@ -29,9 +30,12 @@ $staged = $null
 try {
     [IO.Directory]::CreateDirectory($work) | Out-Null
     Write-Host "Downloading $archive"
+    Write-Progress -Activity "Install $tag" -Status 'Downloading checksums' -PercentComplete 10
     Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -OutFile (Join-Path $work 'SHA256SUMS.txt')
     $zipPath = Join-Path $work $archive
+    Write-Progress -Activity "Install $tag" -Status "Downloading $archive" -PercentComplete 25
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile $zipPath
+    Write-Progress -Activity "Install $tag" -Status 'Verifying SHA256' -PercentComplete 75
     $pattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($archive) + '$'
     $checksums = @(Get-Content -LiteralPath (Join-Path $work 'SHA256SUMS.txt') | ForEach-Object {
         if ($_ -match $pattern) { $Matches[1] }
@@ -40,6 +44,7 @@ try {
     if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $checksums[0]) {
         throw 'SHA256 mismatch; installation cancelled'
     }
+    Write-Progress -Activity "Install $tag" -Status 'Extracting and installing' -PercentComplete 85
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
@@ -68,11 +73,13 @@ try {
         }
         $staged = $null
     } finally { $zip.Dispose() }
+    Write-Progress -Activity "Install $tag" -Status 'Complete' -PercentComplete 100
     Write-Host "Installed $tag to $destination"
     if (($env:PATH -split ';') -notcontains $InstallDir) {
         Write-Host "Add this directory to PATH: $InstallDir"
     }
 } finally {
+    Write-Progress -Activity "Install $tag" -Completed
     if ($staged -and (Test-Path -LiteralPath $staged)) { Remove-Item -LiteralPath $staged -Force }
     # $work is an absolute, uniquely created directory under the OS temp directory.
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
