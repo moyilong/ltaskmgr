@@ -322,7 +322,9 @@ fn smart_reliability_rows(
     .map(|(label, value)| {
         line(
             smart_field(label, &value, label_width, width),
-            if label == "无法纠正坏块数量" && uncorrectable.is_some_and(|count| count > 0) {
+            if (label == "坏块数量" && bad_blocks.is_some_and(|count| count > 0))
+                || (label == "无法纠正坏块数量" && uncorrectable.is_some_and(|count| count > 0))
+            {
                 Style::Critical
             } else {
                 Style::Normal
@@ -1798,7 +1800,7 @@ impl App {
             let status_style = match disk.health {
                 crate::smart::Health::Passed => Style::Accent,
                 crate::smart::Health::Unknown => Style::Muted,
-                _ => Style::Warning,
+                _ => Style::Critical,
             };
             rows.push(line(
                 format!("{} · {} · {}", disk.model, disk.protocol, disk.path),
@@ -1819,9 +1821,22 @@ impl App {
                 rows.push(line(error, Style::Warning));
             }
             rows.extend(smart_reliability_rows(disk, label_width, width));
-            let half_width = width.saturating_sub(4) / 2;
-            let value_width = disk
+            rows.push(line(
+                smart_field(
+                    "累计写入",
+                    smart_value(disk, "累计写入").unwrap_or("N/A"),
+                    label_width,
+                    width,
+                ),
+                Style::Normal,
+            ));
+            let other_values: Vec<_> = disk
                 .values
+                .iter()
+                .filter(|(label, _)| label != "累计写入")
+                .collect();
+            let half_width = width.saturating_sub(4) / 2;
+            let value_width = other_values
                 .iter()
                 .map(|(_, value)| value.width())
                 .max()
@@ -1832,7 +1847,7 @@ impl App {
                 1
             };
             let cell_width = if columns == 2 { half_width } else { width };
-            for fields in disk.values.chunks(columns) {
+            for fields in other_values.chunks(columns) {
                 rows.push(line(
                     fields
                         .iter()
@@ -1868,8 +1883,11 @@ impl App {
                             attribute.raw,
                             if attribute.failed { " !" } else { "" }
                         ),
-                        if attribute.failed {
-                            Style::Warning
+                        if attribute.failed
+                            || (matches!(attribute.id, 5 | 187 | 197 | 198 | 199)
+                                && attribute.raw.parse::<u128>().is_ok_and(|count| count > 0))
+                        {
+                            Style::Critical
                         } else {
                             Style::Normal
                         },
@@ -2597,6 +2615,19 @@ mod tests {
         assert!(styled_text(&rows[2], 80).starts_with("\x1b[1;97;41m"));
         assert_eq!(smart_alerts(&disk).len(), 2);
 
+        disk.attributes.push(crate::smart::Attribute {
+            id: 5,
+            name: "Reallocated_Sector_Ct".into(),
+            value: "100".into(),
+            worst: "100".into(),
+            threshold: "0".into(),
+            raw: "1".into(),
+            failed: false,
+        });
+        let rows = smart_reliability_rows(&disk, 18, 80);
+        assert!(rows[0].text.contains("1（已重映射扇区）"));
+        assert!(styled_text(&rows[0], 80).starts_with("\x1b[1;97;41m"));
+
         disk.values.push(("已用寿命".into(), "81%".into()));
         assert!(
             smart_alerts(&disk)
@@ -2606,6 +2637,7 @@ mod tests {
         disk.values[0].1 = "59 °C".into();
         disk.values[1].1 = "80%".into();
         disk.attributes[0].raw = "0".into();
+        disk.attributes[1].raw = "0".into();
         assert!(smart_alerts(&disk).is_empty());
         disk.values
             .push(("介质 / 数据完整性错误".into(), "1".into()));
@@ -2652,7 +2684,10 @@ mod tests {
                     serial: String::new(),
                     protocol: "ATA".into(),
                     health: crate::smart::Health::Unknown,
-                    values: vec![("温度".into(), "65 °C".into())],
+                    values: vec![
+                        ("温度".into(), "65 °C".into()),
+                        ("累计写入".into(), "2.20 TB".into()),
+                    ],
                     attributes: vec![],
                     error: None,
                 }],
@@ -2689,6 +2724,18 @@ mod tests {
         assert!(detail.iter().any(|row| row.text.contains("物理磁盘详情")));
         assert!(detail.iter().any(|row| row.text.contains("健康")));
         assert!(detail.iter().any(|row| row.text.contains("纠正坏块数量")));
+        assert_eq!(
+            detail
+                .iter()
+                .filter(|row| row.text.contains("累计写入"))
+                .count(),
+            1
+        );
+        assert!(
+            detail
+                .iter()
+                .any(|row| row.text.contains("累计写入") && row.text.contains("2.20 TB"))
+        );
         app.input(Key::Escape, 80, 30);
         assert!(app.disk_detail.is_none());
     }
