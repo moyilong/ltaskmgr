@@ -212,7 +212,9 @@ fn read_clients(root: &Path, drm_root: &Path) -> HashMap<(String, ClientId), Cli
             .bytes()
             .all(|b| b.is_ascii_digit())
     }) {
-        let Some(pid) = process.file_name().to_string_lossy().parse::<u32>().ok() else { continue };
+        let Some(pid) = process.file_name().to_string_lossy().parse::<u32>().ok() else {
+            continue;
+        };
         let Ok(fds) = fs::read_dir(process.path().join("fdinfo")) else {
             continue;
         };
@@ -251,7 +253,9 @@ fn device_number(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn device_number(_: &Path) -> Option<u64> { None }
+fn device_number(_: &Path) -> Option<u64> {
+    None
+}
 
 fn parse_fdinfo(
     text: &str,
@@ -310,7 +314,12 @@ fn parse_fdinfo(
         return None;
     }
     Some((
-        (pci.or_else(|| fallback_pci.cloned())?, client.map(ClientId::Driver).unwrap_or(ClientId::Process(pid))),
+        (
+            pci.or_else(|| fallback_pci.cloned())?,
+            client
+                .map(ClientId::Driver)
+                .unwrap_or(ClientId::Process(pid)),
+        ),
         ClientSample {
             render: render.map(|n| n / render_capacity),
             compute: compute.map(|n| n / compute_capacity),
@@ -670,9 +679,16 @@ mod tests {
         let (key, sample) = parse_fdinfo(text, at, None, 42).unwrap();
         assert_eq!(key, ("0000:03:00.0".into(), ClientId::Driver(12)));
         assert_eq!(sample.render, Some(200_000_000));
-        let legacy = text.replace("drm-driver: i915\n", "").replace("drm-client-id: 12\n", "");
-        assert_eq!(parse_fdinfo(&legacy, at, None, 42).unwrap().0.1, ClientId::Process(42));
-        assert!(parse_fdinfo(&text.replace("200000000 ns", "200000000 us"), at, None, 42).is_some());
+        let legacy = text
+            .replace("drm-driver: i915\n", "")
+            .replace("drm-client-id: 12\n", "");
+        assert_eq!(
+            parse_fdinfo(&legacy, at, None, 42).unwrap().0.1,
+            ClientId::Process(42)
+        );
+        assert!(
+            parse_fdinfo(&text.replace("200000000 ns", "200000000 us"), at, None, 42).is_some()
+        );
         assert!(parse_fdinfo(&text.replace("drm-pdev", "other"), at, None, 42).is_none());
         assert!(
             parse_fdinfo(
