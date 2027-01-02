@@ -50,7 +50,7 @@ strip = true
 
 [target.x86_64-unknown-linux-gnu]
 # 方案1：使用系统 cc 作为链接器，并传递 -fuse-ld=lld 以启用 lld 加速链接（推荐）
-# rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 # 方案2：如果方案1无效，直接回退到默认链接器（删除上面的 rustflags，使用以下配置）
-linker = "cc"
+# linker = "cc"
