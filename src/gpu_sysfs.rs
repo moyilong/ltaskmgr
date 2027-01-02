@@ -8,7 +8,7 @@ use std::{
 
 pub struct Probe {
     models: HashMap<(u16, u16), String>,
-    clients: HashMap<(String, u64), ClientSample>,
+    clients: HashMap<(String, ClientId), ClientSample>,
 }
 
 #[derive(Clone, Copy)]
@@ -18,6 +18,12 @@ struct ClientSample {
     total_render: Option<u64>,
     total_compute: Option<u64>,
     at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum ClientId {
+    Driver(u64),
+    Process(u32),
 }
 
 impl Probe {
@@ -181,7 +187,7 @@ fn client_usage(
     Some(delta as f64 / denominator * 100.0)
 }
 
-fn read_clients(root: &Path, drm_root: &Path) -> HashMap<(String, u64), ClientSample> {
+fn read_clients(root: &Path, drm_root: &Path) -> HashMap<(String, ClientId), ClientSample> {
     let mut clients = HashMap::new();
     let now = Instant::now();
     let mut nodes = HashMap::new();
@@ -190,8 +196,9 @@ fn read_clients(root: &Path, drm_root: &Path) -> HashMap<(String, u64), ClientSa
             let name = entry.file_name().to_string_lossy().into_owned();
             if drm_node(&name)
                 && let Some(pci) = pci_address(&entry.path().join("device"))
+                && let Some(number) = device_number(&Path::new("/dev/dri").join(&name))
             {
-                nodes.insert(name, pci);
+                nodes.insert(number, pci);
             }
         }
     }
@@ -205,27 +212,22 @@ fn read_clients(root: &Path, drm_root: &Path) -> HashMap<(String, u64), ClientSa
             .bytes()
             .all(|b| b.is_ascii_digit())
     }) {
+        let Some(pid) = process.file_name().to_string_lossy().parse::<u32>().ok() else { continue };
         let Ok(fds) = fs::read_dir(process.path().join("fdinfo")) else {
             continue;
         };
         for fd in fds.flatten() {
-            let Some(node) = fs::read_link(process.path().join("fd").join(fd.file_name()))
-                .ok()
-                .and_then(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned)
-                })
+            let Some(number) = device_number(&process.path().join("fd").join(fd.file_name()))
             else {
                 continue;
             };
-            let Some(pci) = nodes.get(&node) else {
+            let Some(pci) = nodes.get(&number) else {
                 continue;
             };
             let Ok(text) = fs::read_to_string(fd.path()) else {
                 continue;
             };
-            if let Some((key, sample)) = parse_fdinfo(&text, now, Some(pci)) {
+            if let Some((key, sample)) = parse_fdinfo(&text, now, Some(pci), pid) {
                 // One DRM client may have several file descriptors and processes.
                 clients
                     .entry(key)
@@ -242,11 +244,21 @@ fn read_clients(root: &Path, drm_root: &Path) -> HashMap<(String, u64), ClientSa
     clients
 }
 
+#[cfg(target_os = "linux")]
+fn device_number(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(fs::metadata(path).ok()?.rdev())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn device_number(_: &Path) -> Option<u64> { None }
+
 fn parse_fdinfo(
     text: &str,
     at: Instant,
     fallback_pci: Option<&String>,
-) -> Option<((String, u64), ClientSample)> {
+    pid: u32,
+) -> Option<((String, ClientId), ClientSample)> {
     let mut driver = None;
     let mut pci = None;
     let mut client = None;
@@ -291,14 +303,14 @@ fn parse_fdinfo(
             _ => {}
         }
     }
-    if driver != Some("i915") && driver != Some("xe") {
+    if driver.is_some_and(|driver| driver != "i915" && driver != "xe") {
         return None;
     }
     if render.is_none() && compute.is_none() {
         return None;
     }
     Some((
-        (pci.or_else(|| fallback_pci.cloned())?, client?),
+        (pci.or_else(|| fallback_pci.cloned())?, client.map(ClientId::Driver).unwrap_or(ClientId::Process(pid))),
         ClientSample {
             render: render.map(|n| n / render_capacity),
             compute: compute.map(|n| n / compute_capacity),
@@ -655,21 +667,24 @@ mod tests {
     fn intel_fdinfo_and_memory_region_preserve_unknown_values() {
         let at = Instant::now();
         let text = "drm-driver: i915\ndrm-pdev: 0000:03:00.0\ndrm-client-id: 12\ndrm-engine-render: 200000000 ns\ndrm-engine-compute: 50000000 ns\n";
-        let (key, sample) = parse_fdinfo(text, at, None).unwrap();
-        assert_eq!(key, ("0000:03:00.0".into(), 12));
+        let (key, sample) = parse_fdinfo(text, at, None, 42).unwrap();
+        assert_eq!(key, ("0000:03:00.0".into(), ClientId::Driver(12)));
         assert_eq!(sample.render, Some(200_000_000));
-        assert!(parse_fdinfo(&text.replace("200000000 ns", "200000000 us"), at, None).is_some());
-        assert!(parse_fdinfo(&text.replace("drm-pdev", "other"), at, None).is_none());
+        let legacy = text.replace("drm-driver: i915\n", "").replace("drm-client-id: 12\n", "");
+        assert_eq!(parse_fdinfo(&legacy, at, None, 42).unwrap().0.1, ClientId::Process(42));
+        assert!(parse_fdinfo(&text.replace("200000000 ns", "200000000 us"), at, None, 42).is_some());
+        assert!(parse_fdinfo(&text.replace("drm-pdev", "other"), at, None, 42).is_none());
         assert!(
             parse_fdinfo(
                 &text.replace("drm-pdev", "other"),
                 at,
-                Some(&"0000:03:00.0".into())
+                Some(&"0000:03:00.0".into()),
+                42
             )
             .is_some()
         );
         let xe_fdinfo = "drm-driver: xe\ndrm-pdev: 0000:03:00.0\ndrm-client-id: 13\ndrm-cycles-rcs: 400\ndrm-total-cycles-rcs: 1000\ndrm-engine-capacity-rcs: 2\n";
-        let (_, xe_sample) = parse_fdinfo(xe_fdinfo, at, None).unwrap();
+        let (_, xe_sample) = parse_fdinfo(xe_fdinfo, at, None, 42).unwrap();
         assert_eq!(xe_sample.render, Some(200));
         assert_eq!(xe_sample.total_render, Some(1000));
         assert!(
