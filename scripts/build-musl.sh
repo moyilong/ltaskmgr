@@ -21,8 +21,11 @@ fi
 
 if [[ -f /etc/alpine-release ]]; then
     compiler=cc
+    # Alpine's system CRT and libgcc_s need its own linker during host builds.
+    cargo_config=(--config "target.${target}.linker=\"gcc\"" --config "target.${target}.rustflags=[]")
 else
     compiler=musl-gcc
+    cargo_config=()
 fi
 if ! command -v "$compiler" >/dev/null 2>&1; then
     echo "缺少 C 编译器：$compiler；请先安装 musl C 工具链。" >&2
@@ -31,7 +34,7 @@ fi
 
 compiler_var="CC_${target//-/_}"
 export "$compiler_var=$compiler"
-cargo build --locked --release --target "$target" --bin ltaskmgr
+cargo "${cargo_config[@]}" build --locked --release --target "$target" --bin ltaskmgr
 
 binary="target/$target/release/ltaskmgr"
 if command -v readelf >/dev/null 2>&1; then

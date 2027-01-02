@@ -24,7 +24,7 @@
 - GNU x86_64 使用 Ubuntu 22.04 runner，声明 glibc ≥ 2.35；GNU ARM64 使用 Ubuntu 24.04 runner，声明 glibc ≥ 2.39。RPM 安装时同样检查 glibc 版本。需要更老发行版时，应在较老 glibc 构建环境重新编译。
 - APK 使用静态 musl CLI，不混入 GNU/glibc `.so`。Linux Homebrew 使用同一 musl 归档；这两个渠道提供 CLI，C ABI 开发使用 GNU 包/归档。macOS Homebrew 安装 CLI 和 dylib/头文件。
 - x86_64/aarch64 musl 构建由 `.cargo/config.toml` 使用 Rust 自带的 `rust-lld` 与 musl CRT/libc 链接最终程序。S3 SDK 的原生加密依赖还要编译 C 代码：Ubuntu CI 在 musl 目标任务安装 `musl-tools`，并将目标专用的 `CC_<target>` 设为 `musl-gcc`；无需将 Cargo 的目标链接器改成 `musl-gcc`。在 Alpine **本机**从源码构建时需安装 `gcc`（`apk add --no-cache gcc`）：编译期 proc-macro 共享库需要开发用的 `libgcc_s.so`，仅有 `libgcc_s.so.1` 会报 `unable to find library -lgcc_s`。CI 的完整 `cargo test --target` 同时验证测试程序能启动；发布时另检查 CLI 无动态加载器/共享库依赖。静态 musl 丢弃 `cdylib` 的警告不影响 CLI，GNU/macOS/Windows 继续构建监控动态库。
-- Linux 本机可运行 `bash scripts/build-musl.sh` 构建对应架构的静态 CLI。脚本检查已安装的 Rust musl 目标和 C 编译器，在 Ubuntu 等系统使用 `musl-gcc`，在 Alpine 使用 `cc`，产物位于 `target/<target>/release/ltaskmgr`；不会自动安装工具链。若有 `readelf`，还会检查产物没有动态加载器或共享库依赖。
+- Linux 本机可运行 `bash scripts/build-musl.sh` 构建对应架构的静态 CLI。脚本检查已安装的 Rust musl 目标和 C 编译器，在 Ubuntu 等系统使用 `musl-gcc`；在 Alpine 使用系统 `cc` 编译 C 依赖，并让 Cargo 使用 `gcc` 链接，避免 `rust-lld` 找不到本机 CRT/libgcc。产物位于 `target/<target>/release/ltaskmgr`；脚本不会自动安装工具链。若有 `readelf`，还会检查产物没有动态加载器或共享库依赖。
 - WinGet 使用现有 ZIP 的 portable 安装方式，创建 `ltaskmgr` 命令别名，声明 x64 VC++ 运行库依赖；监控 DLL/C 开发文件可从完整 ZIP 获取。
 - SMB/ZFS/Btrfs/mdadm 等工具依赖仍是可选项，不强制安装；程序缺少依赖时隐藏相应入口。
 

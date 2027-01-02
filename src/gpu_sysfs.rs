@@ -9,6 +9,8 @@ use std::{
 pub struct Probe {
     models: HashMap<(u16, u16), String>,
     clients: HashMap<(String, ClientId), ClientSample>,
+    #[cfg(target_os = "linux")]
+    pmu: HashMap<String, PmuDevice>,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +34,7 @@ impl Probe {
         Self {
             models: pci_models(crate::embedded_ids::PCI),
             clients: HashMap::new(),
+            pmu: HashMap::new(),
         }
     }
 
@@ -107,6 +110,11 @@ impl Probe {
                 (Some(0x8086), Some("xe")) => xe_memory(&entry.path()),
                 _ => None,
             };
+            let pmu_usage = if vendor == Some(0x8086) {
+                self.pmu_usage(&id, driver.as_deref())
+            } else {
+                None
+            };
             // Read only this adapter's hwmon subtree; multiple GPUs can share the same driver.
             let sensors = hardware::hwmon(&device.join("hwmon"));
             let temperature = sensors
@@ -132,6 +140,7 @@ impl Probe {
                 name,
                 usage: number(&device.join("gpu_busy_percent"))
                     .filter(|v| (0.0..=100.0).contains(v))
+                    .or(pmu_usage)
                     .or_else(|| {
                         usage
                             .get(&id)
@@ -168,6 +177,166 @@ impl Probe {
             _ => "DRM GPU".into(),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+struct PmuDevice {
+    events: Vec<PmuEvent>,
+    at: Instant,
+}
+
+#[cfg(target_os = "linux")]
+struct PmuEvent {
+    file: fs::File,
+    previous: u64,
+    compute: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Probe {
+    fn pmu_usage(&mut self, pci: &str, driver: Option<&str>) -> Option<f64> {
+        if driver != Some("i915") {
+            return None;
+        }
+        if let Some(device) = self.pmu.get_mut(pci) {
+            return device.sample();
+        }
+        let name = format!("i915_{}", pci.replace(':', "_"));
+        let path = Path::new("/sys/bus/event_source/devices").join(name);
+        if let Some(device) = PmuDevice::open(&path) {
+            self.pmu.insert(pci.to_owned(), device);
+        }
+        None
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Probe {
+    fn pmu_usage(&mut self, _: &str, _: Option<&str>) -> Option<f64> {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PmuDevice {
+    fn open(path: &Path) -> Option<Self> {
+        use std::io::Read;
+        let kind = fs::read_to_string(path.join("type"))
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()?;
+        let mut events = Vec::new();
+        for entry in fs::read_dir(path.join("events")).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let compute = if pmu_engine(&name, "rcs") {
+                false
+            } else if pmu_engine(&name, "ccs") {
+                true
+            } else {
+                continue;
+            };
+            let config = pmu_config(&fs::read_to_string(entry.path()).ok()?)?;
+            let mut file = open_perf_event(kind, config)?;
+            let mut bytes = [0u8; 8];
+            file.read_exact(&mut bytes).ok()?;
+            events.push(PmuEvent {
+                file,
+                previous: u64::from_ne_bytes(bytes),
+                compute,
+            });
+        }
+        (!events.is_empty()).then_some(Self {
+            events,
+            at: Instant::now(),
+        })
+    }
+
+    fn sample(&mut self) -> Option<f64> {
+        use std::io::Read;
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.at).as_secs_f64();
+        self.at = now;
+        let mut render = (0.0, 0u32);
+        let mut compute = (0.0, 0u32);
+        for event in &mut self.events {
+            let mut bytes = [0u8; 8];
+            if event.file.read_exact(&mut bytes).is_err() {
+                continue;
+            }
+            let value = u64::from_ne_bytes(bytes);
+            if let Some(percent) = counter_percent(value, event.previous, elapsed) {
+                let class = if event.compute {
+                    &mut compute
+                } else {
+                    &mut render
+                };
+                class.0 += percent;
+                class.1 += 1;
+            }
+            event.previous = value;
+        }
+        let render = (render.1 > 0).then_some(render.0 / f64::from(render.1));
+        let compute = (compute.1 > 0).then_some(compute.0 / f64::from(compute.1));
+        match (render, compute) {
+            (Some(a), Some(b)) => Some(a.max(b).clamp(0.0, 100.0)),
+            (Some(a), None) | (None, Some(a)) => Some(a.clamp(0.0, 100.0)),
+            _ => None,
+        }
+    }
+}
+
+fn pmu_engine(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|suffix| suffix.strip_suffix("-busy"))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn pmu_config(text: &str) -> Option<u64> {
+    let (key, value) = text.trim().split_once('=')?;
+    if key != "config" && key != "event" {
+        return None;
+    }
+    u64::from_str_radix(value.strip_prefix("0x")?, 16).ok()
+}
+
+fn counter_percent(new: u64, old: u64, elapsed: f64) -> Option<f64> {
+    (elapsed > 0.0)
+        .then(|| {
+            new.checked_sub(old)
+                .map(|delta| delta as f64 / (elapsed * 1e9) * 100.0)
+        })
+        .flatten()
+}
+
+#[cfg(target_os = "linux")]
+fn open_perf_event(kind: u32, config: u64) -> Option<fs::File> {
+    use std::os::fd::FromRawFd;
+    #[repr(C)]
+    struct Attr {
+        kind: u32,
+        size: u32,
+        config: u64,
+        rest: [u64; 6],
+    }
+    let attr = Attr {
+        kind,
+        size: 64,
+        config,
+        rest: [0; 6],
+    };
+    let cpu = unsafe { libc::sched_getcpu() };
+    if cpu < 0 {
+        return None;
+    }
+    // The perf_event_attr layout and size match the Linux UAPI version 0;
+    // the kernel reads it only during this syscall. This is a read-only event.
+    let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, &attr, -1, cpu, -1, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // perf_event_open returned a new owned descriptor, transferred to File.
+    Some(unsafe { fs::File::from_raw_fd(i32::try_from(fd).ok()?) })
 }
 
 fn client_usage(
@@ -338,6 +507,9 @@ fn nanoseconds(value: &str) -> Option<u64> {
 #[cfg(target_os = "linux")]
 fn i915_memory(card: &Path) -> Option<(u64, Option<u64>)> {
     use std::{fs::OpenOptions, os::fd::AsRawFd};
+    if !card_node_matches(card) {
+        return None;
+    }
     #[repr(C)]
     struct QueryItem {
         id: u64,
@@ -415,6 +587,9 @@ fn parse_i915_regions(bytes: &[u8]) -> Option<(u64, Option<u64>)> {
 #[cfg(target_os = "linux")]
 fn xe_memory(card: &Path) -> Option<(u64, Option<u64>)> {
     use std::{fs::OpenOptions, os::fd::AsRawFd};
+    if !card_node_matches(card) {
+        return None;
+    }
     #[repr(C)]
     struct Query {
         extensions: u64,
@@ -452,6 +627,21 @@ fn xe_memory(card: &Path) -> Option<(u64, Option<u64>)> {
     }
     let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), length) };
     parse_xe_regions(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn card_node_matches(card: &Path) -> bool {
+    let Some(name) = card.file_name() else {
+        return false;
+    };
+    let actual = Path::new("/sys/class/drm").join(name).join("device");
+    match (
+        fs::canonicalize(card.join("device")),
+        fs::canonicalize(actual),
+    ) {
+        (Ok(probed), Ok(actual)) => probed == actual,
+        _ => false,
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -626,6 +816,8 @@ mod tests {
         let mut probe = Probe {
             models: HashMap::new(),
             clients: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            pmu: HashMap::new(),
         };
         let gpus = probe.read(&fixture.0);
         assert_eq!(gpus.len(), 1);
@@ -703,6 +895,12 @@ mod tests {
         let (_, xe_sample) = parse_fdinfo(xe_fdinfo, at, None, 42).unwrap();
         assert_eq!(xe_sample.render, Some(200));
         assert_eq!(xe_sample.total_render, Some(1000));
+        assert!(pmu_engine("rcs0-busy", "rcs"));
+        assert!(!pmu_engine("rcs0-busy.unit", "rcs"));
+        assert_eq!(pmu_config("config=0x10\n"), Some(16));
+        assert_eq!(pmu_config("event=0x0"), Some(0));
+        assert_eq!(counter_percent(500_000_000, 0, 1.0), Some(50.0));
+        assert_eq!(counter_percent(0, 1, 1.0), None);
         assert!(
             client_usage(Some(300), Some(200), None, None, 1.0)
                 .is_some_and(|v| (v - 0.00001).abs() < 1e-12)
